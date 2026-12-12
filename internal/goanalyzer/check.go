@@ -81,20 +81,21 @@ func (g *graph) checkPackage(pkg *packages.Package, fset *token.FileSet, source 
 			pkg.Errors = append(pkg.Errors, packages.Error{Kind: packages.TypeError, Pos: fset.Position(e.Pos).String(), Msg: e.Msg})
 		}
 	}
-	if source {
-		pkg.Syntax, pkg.Fset = files, fset
-		pkg.TypesInfo = &types.Info{
+	var info *types.Info
+	if source || focus != nil && pkg.Module != nil && pkg.Module.Main {
+		// An exported variable can get its type from another declaration
+		// in an unselected package. Check those initializers too, without
+		// retaining dependency syntax or checking dependency bodies.
+		info = &types.Info{
 			Types: map[ast.Expr]types.TypeAndValue{}, Defs: map[*ast.Ident]types.Object{},
-			Uses: map[*ast.Ident]types.Object{}, Instances: map[*ast.Ident]types.Instance{},
-			Selections: map[*ast.SelectorExpr]*types.Selection{}, Implicits: map[ast.Node]types.Object{},
-			FileVersions: map[*ast.File]string{},
+			Uses: map[*ast.Ident]types.Object{}, Selections: map[*ast.SelectorExpr]*types.Selection{},
 		}
 	}
-	info := pkg.TypesInfo
-	if focus != nil && !source && pkg.Module != nil && pkg.Module.Main {
-		// Retain only enough information to index the actual declarations
-		// behind cross-package references. Release the AST after indexing.
-		info = &types.Info{Defs: map[*ast.Ident]types.Object{}}
+	if source {
+		pkg.Syntax, pkg.Fset, pkg.TypesInfo = files, fset, info
+		info.Instances = map[*ast.Ident]types.Instance{}
+		info.Implicits = map[ast.Node]types.Object{}
+		info.FileVersions = map[*ast.File]string{}
 	}
 	var err error
 	pkg.Types, err = cfg.Check(pkg.PkgPath, fset, files, info)

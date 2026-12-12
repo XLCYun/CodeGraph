@@ -228,12 +228,15 @@ func (f *source) selectorIssue(sel *ast.SelectorExpr) string {
 		}
 		return ""
 	}
-	var status bindingStatus
-	if selection := f.info.Selections[sel]; selection != nil {
-		status = f.checkSelection(selection)
-		if status.incomplete {
-			f.missingContext[f.currentPackage] = true
-		}
+	selection := f.info.Selections[sel]
+	if selection == nil {
+		// A qualified package name identifies its exported variable even
+		// if the variable's inferred type cannot support further selections.
+		return ""
+	}
+	status := f.checkSelection(selection)
+	if status.incomplete {
+		f.missingContext[f.currentPackage] = true
 	}
 	if status.conflict || f.uncertainExpr[sel.X] || f.uncertainExpr[sel.Sel] {
 		return "ambiguous"

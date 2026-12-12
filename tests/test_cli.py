@@ -232,6 +232,40 @@ func Get() B { return B{} }
                                    if i.get("kind") == "call" and i["reason"] == "ambiguous"],
                                   [2, 3, 3, 6, 7, 10])
 
+    def test_imported_inferred_types_match_full_and_selected_graphs(self):
+        self.module("""package demo
+import "example.org/demo/lib"
+func Run() {
+    lib.Current.Save()
+    x := lib.Current
+    x.Save()
+    lib.Explicit.Save()
+}
+""")
+        (self.root / "lib").mkdir()
+        (self.root / "lib/model.go").write_text("""package lib
+type Disk struct{}
+type Mem struct{}
+func (Disk) Save() {}
+func (Mem) Save() {}
+var v Disk
+var v Mem
+var Current = v
+var Explicit Disk = v
+""")
+        for scope in ((), ("--file", "run.go")):
+            with self.subTest(scope=scope):
+                g = self.call("build", ".", "--offline", *scope)
+                relations = g["relations"]
+                self.assertEqual([r["site"]["start"][0] for r in relations if r["kind"] == "call"], [6])
+                self.assertFalse([r for r in relations if r.get("semantic") == "code.has_type"
+                                  and g["objects"][r["sourceId"]]["name"] in ("x", "Current")])
+                self.assertCountEqual([r["site"]["start"][0] for r in relations
+                                       if r.get("semantic") == "code.reads"
+                                       and g["objects"][r["targetId"]]["name"] == "Current"], [3, 4])
+                self.assertCountEqual([i["site"]["start"][0] for i in g["issues"]
+                                       if i.get("kind") == "call" and i["reason"] == "ambiguous"], [3, 5])
+
     def test_implementation_requires_unambiguous_assignment_target(self):
         self.module("package demo\nfunc Run() { x = Disk{} }\n")
         (self.root / "model.go").write_text(
