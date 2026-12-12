@@ -12,11 +12,13 @@
 
 ## 1. 一个项目可以有几个仓库
 
+沿用[通用项目识别原则](../../docs/contract.md)，首版从 `go.mod` 和 `go.work` 识别项目。无需解析 `.idea` 或新增 `projectManager`、`discovery.provider`。将来若支持从 IDE 配置发现入口，仍由 Go 工具链解析实际依赖和符号。
+
 **一个 GoLand Project 可以同时管理多个 Git 仓库。** [Content Root](https://www.jetbrains.com/help/go/configuring-content-roots.html) 决定 IDE 展示和索引哪些目录，[Directory Mappings](https://www.jetbrains.com/help/go/settings-version-control-directory-mappings.html) 把目录映射到 Git 等版本控制系统。Go 用另外一套规则决定哪些文件参与构建、哪些包可以导入。
 
 | 层级 | 决定什么 | CodeGraph 如何使用 |
 | --- | --- | --- |
-| Project / Content Root | 开发者在 IDE 里一起打开的目录 | `projectRoot` 是一次分析的路径基准，`projects[]` 选择项目入口。无需解析 `.idea`。 |
+| Project / Content Root | 开发者在 IDE 里一起打开的目录 | `projectRoot` 是一次分析的路径基准，`projects[]` 选择项目入口。 |
 | Git repository | 文件的版本和历史 | 允许零个或多个 Git 根。构图期间固定各目录的源码，不读取分支来猜依赖。 |
 | Workspace · `go.work` | [多个主模块一起解析依赖](https://go.dev/ref/mod#workspaces)，包括 `use` 和工作区级 `replace` | 在同一构建配置下将入选的成员一起加载。 |
 | Module · `go.mod` | 模块路径、Go 版本、依赖要求及替换 | 一个仓库可以有多个模块。工作区和模块都是项目加载的输入。 |
@@ -34,11 +36,21 @@ workspace/                  ← projectRoot
     └── disk.go
 ```
 
-选择 `go.work` 后，`app` 中已绑定的 `storage.Open` 可直接指向仓库 B 的声明。只把两个仓库同时打开并不会建立导入关系。如果没有工作区，显式列出两个 `go.mod` 时分别按各自的依赖图分析。即使两个模块都在磁盘上，也不自动将一个替换为另一个。
+自动发现时先展开 `go.work` 的 `use` 成员，遵循 Go 的 `replace` 规则。同一工作区的入选包一起加载。若 `app` 导入了仓库 B 的包，已绑定的 `storage.Open` 可直接指向其中的声明。没有工作区时，各 `go.mod` 独立加载。即使两个模块都在磁盘上，也不自动将一个替换为另一个。
 
 沿用 [v1 的路径约定](../../docs/contract.md)。多仓库分析需指定可包含所有源码入口的公共根。解析符号链接后越界的显式入口报 `invalid_configuration`。工作区中超出范围的成员不作为项目源码，按外部依赖处理。无法在允许的范围内还原工作区时报告缺口，不改写 `go.work`。首版不增加远程仓库清单、克隆操作或跨盘路径映射。
 
 ## 2. 配置只增加影响分析结果的选项
+
+上面的多仓库工作区可以自动发现，省略 `codegraph.json` 即可。若只想选择该工作区，现有 v1 配置已经足够。
+
+```json
+{
+  "projects": [
+    { "root": ".", "language": "go", "projectFile": "go.work" }
+  ]
+}
+```
 
 现有 [Configuration v1](../../schema/configuration.schema.json) 能表达自动发现、项目路径和环境路径，但 `additionalProperties: false` 会拒绝新增的 `options`。建议引入显式 [Configuration v2 候选](configuration-v2.schema.json)。未写版本、`{}` 或 `version: 1` 继续使用 v1。其余三份 Schema 不变。**候选文件只用于评审，以下示例需用 v2 Schema 校验。**
 
