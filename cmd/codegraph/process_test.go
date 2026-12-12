@@ -59,7 +59,7 @@ func TestRejectBadResults(t *testing.T) {
 			t.Setenv("CODEGRAPH_TEST_RESPONSE", body)
 			data, failure := analyze(context.Background(), exe, req)
 			if name == "valid" {
-				if failure != nil || string(data) != body {
+				if failure != nil || data == nil || data.Objects["x"] == nil || *data.Objects["x"].Name != "a" {
 					t.Fatal(failure)
 				}
 				return
@@ -68,7 +68,7 @@ func TestRejectBadResults(t *testing.T) {
 			if name == "crash" {
 				code = "analysis_failed"
 			}
-			if len(data) != 0 || failure == nil || failure.Code != code || strings.Contains(failure.Message, "sensitive") {
+			if data != nil || failure == nil || failure.Code != code || strings.Contains(failure.Message, "sensitive") {
 				t.Fatal(failure)
 			}
 		})

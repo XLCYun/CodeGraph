@@ -2,30 +2,33 @@ package main
 
 import (
 	"errors"
+	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 
 	"github.com/XLCYun/CodeGraph/internal/contract"
+	"github.com/XLCYun/CodeGraph/internal/goproject"
 	"github.com/XLCYun/CodeGraph/schema"
 )
 
 var envRef = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z_0-9]*)\}`)
 
-func configure(o options) (contract.Request, *contract.Failure) {
-	var req contract.Request
+func configure(o options) ([]contract.Request, *contract.Failure) {
 	unreadable := contract.Fail("unreadable_root", "项目根目录不存在或不可读。")
 	invalid := contract.Fail("invalid_configuration", "请检查配置文件、项目入口和环境字段。")
 	root, err := filepath.Abs(o.root)
 	if err != nil {
-		return req, unreadable
+		return nil, unreadable
 	}
 	root, err = filepath.EvalSymlinks(root)
 	if err != nil {
-		return req, unreadable
+		return nil, unreadable
 	}
 	if _, err = os.ReadDir(root); err != nil {
-		return req, unreadable
+		return nil, unreadable
 	}
 	file := o.config
 	if file == "" {
@@ -40,44 +43,142 @@ func configure(o options) (contract.Request, *contract.Failure) {
 	data, err := os.ReadFile(file)
 	if err != nil {
 		if o.config != "" || !errors.Is(err, os.ErrNotExist) {
-			return req, invalid
+			return nil, invalid
 		}
 	} else if schema.Decode("configuration", data, &config) != nil {
-		return req, invalid
+		return nil, invalid
 	}
-	p := contract.Project{Root: "."}
-	if len(config.Projects) > 1 {
-		return req, contract.Fail("invalid_configuration", "当前版本每次支持一个 Go 项目。")
-	}
-	if len(config.Projects) == 1 {
-		p = config.Projects[0]
-	}
-	if p.Language != "" && p.Language != "go" || p.BuildSystem != "" && p.BuildSystem != "go" || p.ProjectFile != "" && p.ProjectFile != "go.mod" {
-		return req, contract.Fail("invalid_configuration", "当前版本仅支持 go.mod 项目。")
-	}
-	dir := filepath.Join(root, p.Root)
-	rel, ok := contract.Within(root, dir)
-	if !ok {
-		return req, invalid
-	}
-	p.Root = rel
-	if p.ProjectFile == "" {
-		if _, err := os.Stat(filepath.Join(dir, "go.work")); err == nil {
-			return req, contract.Fail("analysis_failed", "暂未支持 go.work。请显式指定独立的 go.mod。")
+	if len(config.Projects) == 0 {
+		config.Projects, err = discover(root)
+		if err != nil {
+			return nil, unreadable
+		}
+		if len(config.Projects) == 0 {
+			return nil, contract.Fail("analysis_failed", "未发现可分析的 go.mod 或 go.work。")
 		}
 	}
-	if _, ok := contract.Within(root, filepath.Join(dir, "go.mod")); !ok {
-		if len(config.Projects) > 0 {
-			return req, invalid
+	var requests []contract.Request
+	seen := map[string]contract.Project{}
+	for _, p := range config.Projects {
+		if p.Language != "" && p.Language != "go" || p.BuildSystem != "" && p.BuildSystem != "go" ||
+			p.ProjectFile != "" && p.ProjectFile != "go.mod" && p.ProjectFile != "go.work" {
+			return nil, contract.Fail("invalid_configuration", "当前支持 Go 的 go.mod 和 go.work 项目。")
 		}
-		return req, contract.Fail("analysis_failed", "未发现可分析的 go.mod。")
+		dir := filepath.Join(root, p.Root)
+		rel, ok := contract.Within(root, dir)
+		if !ok {
+			return nil, invalid
+		}
+		p.Root, p.Language = rel, "go"
+		if p.ProjectFile == "" {
+			p.ProjectFile = entry(dir)
+		}
+		path := filepath.Join(dir, p.ProjectFile)
+		name, ok := contract.Within(root, path)
+		if fi, err := os.Stat(path); !ok || err != nil || !fi.Mode().IsRegular() {
+			return nil, invalid
+		}
+		for key := range p.Environment {
+			if key != "goRoot" && key != "goModCache" {
+				return nil, invalid
+			}
+		}
+		if old, ok := seen[name]; ok {
+			if !maps.Equal(old.Environment, p.Environment) {
+				return nil, invalid
+			}
+			continue
+		}
+		seen[name] = p
+		requests = append(requests, contract.Request{Protocol: contract.Protocol, ProjectRoot: root, Project: p})
 	}
-	p.Language = "go"
-	p.ProjectFile = "go.mod"
-	for key, value := range p.Environment {
-		if key != "goRoot" && key != "goModCache" {
-			return req, invalid
+	return groupWorkspaces(requests)
+}
+
+// A workspace may live next to its members rather than above them. Deduplicate
+// by resolved directory only for membership, never to join symbols.
+func groupWorkspaces(requests []contract.Request) ([]contract.Request, *contract.Failure) {
+	if len(requests) < 2 {
+		return requests, nil
+	}
+	owners := map[string]contract.Project{}
+	conflict := contract.Fail("invalid_configuration", "Go 模块的工作区或环境配置冲突，请显式选择一个入口。")
+	for _, req := range requests {
+		p := req.Project
+		if p.ProjectFile != "go.work" {
+			continue
 		}
+		_, members, err := goproject.Workspace(filepath.Join(req.ProjectRoot, p.Root))
+		if err != nil {
+			continue
+		} // analyzer reports unreadable or malformed workspaces
+		for _, dir := range members {
+			rel, ok := contract.Within(req.ProjectRoot, dir)
+			if !ok {
+				continue
+			}
+			if other, ok := owners[rel]; ok && other.Root != p.Root {
+				return nil, conflict
+			}
+			owners[rel] = p
+		}
+	}
+	out := requests[:0]
+	for _, req := range requests {
+		p := req.Project
+		if w, ok := owners[p.Root]; ok && p.ProjectFile == "go.mod" {
+			if len(p.Environment) > 0 && !maps.Equal(w.Environment, p.Environment) {
+				return nil, conflict
+			}
+			continue
+		}
+		out = append(out, req)
+	}
+	return out, nil
+}
+
+func entry(dir string) string {
+	for _, name := range []string{"go.work", "go.mod"} {
+		if _, err := os.Lstat(filepath.Join(dir, name)); err == nil {
+			return name
+		}
+	}
+	return ""
+}
+
+// The workspace controls its own membership. Standalone modules may contain
+// additional independent modules. Never descend into dependency/tool trees.
+func discover(root string) ([]contract.Project, error) {
+	var out []contract.Project
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !d.IsDir() {
+			return nil
+		}
+		name := d.Name()
+		if path != root && (strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_") ||
+			name == "vendor" || name == "node_modules" || name == "testdata") {
+			return filepath.SkipDir
+		}
+		if file := entry(path); file != "" {
+			rel, err := filepath.Rel(root, path)
+			if err != nil {
+				return err
+			}
+			out = append(out, contract.Project{Root: filepath.ToSlash(rel), ProjectFile: file})
+			if file == "go.work" {
+				return filepath.SkipDir
+			}
+		}
+		return nil
+	})
+	return out, err
+}
+
+func resolveEnvironment(req contract.Request) *contract.Failure {
+	for key, value := range req.Project.Environment {
 		missing := false
 		value = envRef.ReplaceAllStringFunc(value, func(ref string) string {
 			v := os.Getenv(ref[2 : len(ref)-1])
@@ -87,12 +188,12 @@ func configure(o options) (contract.Request, *contract.Failure) {
 			return v
 		})
 		if !filepath.IsAbs(value) {
-			value = filepath.Join(dir, value)
+			value = filepath.Join(req.ProjectRoot, req.Project.Root, value)
 		}
 		if fi, err := os.Stat(value); missing || err != nil || !fi.IsDir() {
-			return req, contract.Fail("analysis_failed", "指定的 Go 环境不可用。")
+			return contract.Fail("analysis_failed", "指定的 Go 环境不可用。")
 		}
-		p.Environment[key] = value
+		req.Project.Environment[key] = value
 	}
-	return contract.Request{Protocol: contract.Protocol, ProjectRoot: root, Project: p}, nil
+	return nil
 }

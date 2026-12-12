@@ -24,7 +24,7 @@ func (b *output) Write(p []byte) (int, error) {
 	return b.buf.Write(p)
 }
 
-func analyze(ctx context.Context, path string, req contract.Request) ([]byte, *contract.Failure) {
+func analyze(ctx context.Context, path string, req contract.Request) (*contract.Graph, *contract.Failure) {
 	body, err := json.Marshal(req)
 	if err != nil {
 		return nil, contract.Fail("invalid_request", "无法编码构建请求。")
@@ -49,5 +49,5 @@ func analyze(ctx context.Context, path string, req contract.Request) ([]byte, *c
 	if stderr.buf.Len() != 0 || schema.Decode("codegraph", stdout.buf.Bytes(), &graph) != nil || !graph.Check(req.ProjectRoot) {
 		return nil, contract.Fail("invalid_graph", "分析结果未通过图结构、对象引用或源码位置校验。")
 	}
-	return bytes.TrimSpace(stdout.buf.Bytes()), nil
+	return &graph, nil
 }

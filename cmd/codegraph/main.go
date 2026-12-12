@@ -65,18 +65,14 @@ func main() {
 	if err != nil {
 		err.Exit()
 	}
-	req, err := configure(o)
+	requests, err := configure(o)
 	if err != nil {
 		err.Exit()
 	}
 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer cancel()
-	path, err := analyzer(ctx, req.Project.Language, o.offline)
-	if err != nil {
-		err.Exit()
-	}
-	data, err := analyze(ctx, path, req)
+	data, err := build(ctx, requests, o.offline)
 	if err != nil {
 		err.Exit()
 	}

@@ -18,8 +18,8 @@ func main() {
 	d.DisallowUnknownFields()
 	if d.Decode(&req) != nil || d.Decode(new(any)) != io.EOF ||
 		req.Protocol != contract.Protocol || !filepath.IsAbs(req.ProjectRoot) ||
-		!filepath.IsLocal(req.Project.Root) || req.Project.Language != "go" || req.Project.ProjectFile != "go.mod" {
-		contract.Fail("invalid_request", "Go 分析器需要协议 v1 的单模块请求。").Exit()
+		!filepath.IsLocal(req.Project.Root) || req.Project.Language != "go" || (req.Project.ProjectFile != "go.mod" && req.Project.ProjectFile != "go.work") {
+		contract.Fail("invalid_request", "Go 分析器需要协议 v1 的项目请求。").Exit()
 	}
 	g, err := goanalyzer.Build(context.Background(), req)
 	if err != nil {

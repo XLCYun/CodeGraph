@@ -252,11 +252,9 @@ class CLITest(unittest.TestCase):
                                for c in calls], [("function", "parameter")] * 2
                               + [("function_literal", "local_variable")])
 
-    def test_workspace_requires_explicit_module(self):
+    def test_explicit_module_bypasses_workspace(self):
         self.module("package demo\nfunc Run() {}\n")
-        (self.root / "go.work").write_text("go 1.23.0\nuse .\n")
-        err = self.call("build", ".", "--offline", status=1)
-        self.assertIn("go.work", err["message"])
+        (self.root / "go.work").write_text("go 1.23.0\nuse ./missing\n")
         (self.root / "codegraph.json").write_text('{"projects":[{"root":".","projectFile":"go.mod"}]}')
         self.assertFalse(self.call("build", ".", "--offline")["issues"])
 
@@ -405,6 +403,141 @@ func Run(other Box[string]) {
                                if g["objects"][r["targetId"]]["name"] == "n"],
                               [(2, "code.reads"), (2, "code.writes"), (3, "code.reads"),
                                (3, "code.writes"), (4, "code.writes")])
+
+    def make_module(self, sub, path, src):
+        folder = self.root / sub
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "go.mod").write_text(f"module {path}\n\ngo 1.23.0\n")
+        (folder / "code.go").write_text(src)
+        return folder
+
+    def test_workspace_cross_repo_binding(self):
+        self.make_module("app", "example.org/app", """package app
+import db "example.org/db"
+func Run(s db.Store) { s.Save() }
+func Start() { Run(&db.Disk{}) }
+""")
+        self.make_module("db", "example.org/db", """package db
+type Store interface { Save() }
+type Disk struct{}
+func (*Disk) Save() {}
+""")
+        self.make_module("unused", "example.org/unlisted", "package unused\nfunc Save(){}\n")
+        for sub in ("app", "db"):
+            (self.root / sub / ".git").mkdir()
+        (self.root / "go.work").write_text("go 1.23.0\nuse (\n ./app\n ./db\n)\n")
+        def snapshot():
+            return {f: f.read_bytes() for f in self.root.rglob("*") if f.is_file()}
+        before = snapshot()
+        g = self.call("build", ".", "--offline")
+        self.assertEqual(snapshot(), before)
+        self.assertEqual(g["issues"], [])
+        o = g["objects"]
+        self.assertCountEqual([x["name"] for x in o.values() if x["kind"] == "package"], ["app", "db"])
+        target, = [o[r["targetId"]] for r in g["relations"] if r["kind"] == "call"
+                   and o[r["targetId"]]["name"] == "Save"]
+        self.assertEqual(target["kind"], "interface_method")
+        self.assertEqual(target["declarations"][0]["file"], "db/code.go")
+        self.assertIn(("pointer_type", "interface"),
+                      [(o[r["sourceId"]]["kind"], o[r["targetId"]]["kind"])
+                       for r in g["relations"] if r.get("semantic") == "code.implements"])
+
+    def test_workspace_replace_and_sibling_members(self):
+        self.make_module("repos/client", "example.org/client", """package client
+import "example.org/dep"
+import "example.org/sibling"
+func Use() { dep.External(); sibling.Local() }
+""")
+        self.make_module("repos/sibling", "example.org/sibling", "package sibling\nfunc Local(){}\n")
+        self.make_module("third_party/lib", "example.org/dep", "package dep\nfunc External(){}\n")
+        with (self.root / "repos/client/go.mod").open("a") as mod:
+            mod.write("require example.org/dep v0.0.0\n")
+        workspace = self.root / "config"
+        workspace.mkdir()
+        (workspace / "go.work").write_text("go 1.23.0\nuse (\n ../repos/client\n ../repos/sibling\n)\n"
+                                           "replace example.org/dep => ../third_party/lib\n")
+        (self.root / "codegraph.json").write_text(
+            '{"projects":[{"root":"config","projectFile":"go.work"}]}')
+        g = self.call("build", ".", "--offline")
+        self.assertEqual(g["issues"], [])
+        targets = [g["objects"][r["targetId"]] for r in g["relations"] if r["kind"] == "call"]
+        self.assertCountEqual([(o["name"], o.get("origin", "source")) for o in targets],
+                              [("External", "external"), ("Local", "source")])
+
+    def test_workspace_and_module_vendor_offline(self):
+        self.module('package demo\nimport "example.invalid/dep"\nfunc Call() { dep.Save() }\n')
+        with (self.root / "go.mod").open("a") as mod:
+            mod.write("require example.invalid/dep v1.2.3\n")
+        dep = self.root / "vendor/example.invalid/dep"
+        dep.mkdir(parents=True)
+        (dep / "lib.go").write_text("package dep\nfunc Save(){}\n")
+        for workspace in [False, True]:
+            with self.subTest(workspace=workspace):
+                if workspace:
+                    (self.root / "go.work").write_text("go 1.23.0\nuse .\n")
+                (self.root / "vendor/modules.txt").write_text(
+                    ("## workspace\n" if workspace else "") +
+                    "# example.invalid/dep v1.2.3\n## explicit; go 1.23.0\nexample.invalid/dep\n")
+                g = self.call("build", ".", "--offline")
+                self.assertEqual(g["issues"], [])
+                save, = [o for o in g["objects"].values() if o["name"] == "Save"]
+                self.assertEqual((save["origin"], save["declarations"]), ("external", []))
+                self.assertFalse((self.root / "go.sum").exists())
+                self.assertFalse((self.root / "go.work.sum").exists())
+
+    def test_independent_modules_do_not_share_ids_or_receivers(self):
+        for folder in ("a", "b", "vendor/ignore", ".cache/third"):
+            self.make_module(folder, "example.org/repeated", """package same
+type Disk struct{}
+func (Disk) Save() {}
+func Run(d Disk) { d.Save(); d.Missing() }
+""")
+        for configured in (False, True):
+            if configured:
+                (self.root / "codegraph.json").write_text(
+                    '{"projects":[{"root":"a","language":"go"},{"root":"b","projectFile":"go.mod"}]}')
+            g = self.call("build", ".", "--offline")
+            objs = g["objects"]
+            def file(key):
+                return objs[key]["declarations"][0]["file"]
+            calls = [r for r in g["relations"] if r["kind"] == "call"]
+            self.assertCountEqual([file(r["sourceId"]) for r in calls], ["a/code.go", "b/code.go"])
+            for call in calls:
+                self.assertEqual(file(call["targetId"]), file(call["sourceId"]))
+                self.assertEqual(objs[call["receiverId"]]["parentId"], call["sourceId"])
+            self.assertCountEqual([(i["reason"], file(i["sourceId"]), i["site"]["file"])
+                                   for i in g["issues"]],
+                                  [("unresolved", f"{p}/code.go", f"{p}/code.go") for p in ("a", "b")])
+
+    def test_partial_projects_and_total_failure(self):
+        self.make_module("good", "example.org/good", "package good\nfunc Save() {}\n")
+        bad = self.make_module("bad", "example.org/bad", "package bad\n")
+        (bad / "go.mod").write_text("module example.org/bad\ngo 1.999.0\n")
+        self.make_module("env", "example.org/env", "package env\n")
+        projects = [{"root": "bad"}, {"root": "env", "environment": {"goRoot": "missing-sdk"}}]
+        cfg = self.root / "codegraph.json"
+        cfg.write_text(json.dumps({"projects": [*projects, {"root": "good"}]}))
+        graph = self.call("build", ".", "--offline")
+        self.assertCountEqual([obj["name"] for obj in graph["objects"].values()], ["good", "Save"])
+        self.assertCountEqual([(i["project"]["root"], i["coverage"], i["reason"])
+                               for i in graph["issues"]],
+                              [("bad", "none", "missing_context"), ("env", "none", "missing_context")])
+        self.assertNotIn(str(self.root), json.dumps(graph))
+        self.assertNotIn("missing-sdk", json.dumps(graph))
+        cfg.write_text(json.dumps({"projects": projects}))
+        failure = self.call("build", ".", "--offline", status=1)
+        self.assertEqual(failure["code"], "analysis_failed")
+
+    def test_workspace_members_are_loaded_once(self):
+        self.make_module("sibling", "example.org/lib", "package lib\nfunc OnlyOnce() {}\n")
+        (self.root / "ws").mkdir()
+        (self.root / "ws/go.work").write_text("go 1.23.0\nuse ../sibling\n")
+        for explicit in (False, True):
+            if explicit:
+                (self.root / "codegraph.json").write_text(
+                    '{"projects":[{"root":"ws"},{"root":"sibling"}]}')
+            g = self.call("build", ".", "--offline")
+            self.assertCountEqual([o["name"] for o in g["objects"].values()], ["lib", "OnlyOnce"])
 
 
 if __name__ == "__main__":

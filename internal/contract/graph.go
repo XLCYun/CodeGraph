@@ -32,12 +32,13 @@ type Object struct {
 }
 
 type Relation struct {
-	SourceID   string    `json:"sourceId"`
-	Kind       string    `json:"kind"`
-	TargetID   string    `json:"targetId"`
-	Semantic   string    `json:"semantic,omitempty"`
-	ReceiverID string    `json:"receiverId,omitempty"`
-	Site       *Location `json:"site,omitempty"`
+	Extensions map[string]any `json:"extensions,omitempty"`
+	SourceID   string         `json:"sourceId"`
+	Kind       string         `json:"kind"`
+	TargetID   string         `json:"targetId"`
+	Semantic   string         `json:"semantic,omitempty"`
+	ReceiverID string         `json:"receiverId,omitempty"`
+	Site       *Location      `json:"site,omitempty"`
 }
 
 type Issue struct {

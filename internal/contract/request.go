@@ -16,6 +16,12 @@ type Project struct {
 	Environment map[string]string `json:"environment,omitempty"`
 }
 
+// Scope lists only public project coordinates. Environment paths and
+// build-system options are not part of a project diagnostic.
+func (p Project) Scope() *Project {
+	return &Project{Root: p.Root, Language: p.Language, ProjectFile: p.ProjectFile}
+}
+
 type Request struct {
 	Protocol    int     `json:"protocol"`
 	ProjectRoot string  `json:"projectRoot"`

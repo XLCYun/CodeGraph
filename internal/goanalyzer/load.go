@@ -15,7 +15,7 @@ import (
 func Build(ctx context.Context, req contract.Request) (*contract.Graph, *contract.Failure) {
 	p := req.Project
 	dir := filepath.Join(req.ProjectRoot, p.Root)
-	if _, ok := contract.Within(req.ProjectRoot, filepath.Join(dir, "go.mod")); !ok {
+	if _, ok := contract.Within(req.ProjectRoot, filepath.Join(dir, p.ProjectFile)); !ok {
 		return nil, contract.Fail("invalid_configuration", "Go 项目入口不可用。")
 	}
 	// Never execute a program selected by a repository. goRoot can assert the
@@ -38,23 +38,18 @@ func Build(ctx context.Context, req contract.Request) (*contract.Graph, *contrac
 	}
 	// Even a readonly module query may update sums. Give it private copies.
 	tmp, err := os.MkdirTemp("", "codegraph-go-*")
-	failed := contract.Fail("analysis_failed", "无法加载 Go 模块，请检查本机 SDK、go.mod 和已准备的依赖。")
+	failed := contract.Fail("analysis_failed", "无法加载 Go 模块，请检查本机 SDK、项目入口和已准备的依赖。")
 	if err != nil {
 		return nil, failed
 	}
 	defer os.RemoveAll(tmp)
-	for _, name := range []string{"go.mod", "go.sum"} {
-		data, err := os.ReadFile(filepath.Join(dir, name))
-		if name == "go.sum" && os.IsNotExist(err) {
-			continue
-		}
-		if err != nil || os.WriteFile(filepath.Join(tmp, name), data, 0600) != nil {
-			return nil, failed
-		}
-	}
 	cfg := &packages.Config{Context: ctx, Dir: dir, Env: env, Mode: packages.LoadSyntax | packages.NeedModule,
-		BuildFlags: []string{"-mod=readonly", "-modfile=" + filepath.Join(tmp, "go.mod"), "-buildvcs=false"}}
-	pkgs, err := packages.Load(cfg, "./...")
+		BuildFlags: []string{"-buildvcs=false"}}
+	patterns, err := projectPatterns(cfg, req.ProjectRoot, p.ProjectFile, tmp)
+	if err != nil || len(patterns) == 0 {
+		return nil, failed
+	}
+	pkgs, err := packages.Load(cfg, patterns...)
 	if err != nil || len(pkgs) == 0 {
 		return nil, failed
 	}
@@ -100,8 +95,7 @@ func Build(ctx context.Context, req contract.Request) (*contract.Graph, *contrac
 		}
 	}
 	if partial || g.missingContext {
-		p.Environment = nil
-		g.Issues = append(g.Issues, contract.Issue{Project: &p, Stage: "analysis", Coverage: "partial", Reason: "missing_context",
+		g.Issues = append(g.Issues, contract.Issue{Project: p.Scope(), Stage: "analysis", Coverage: "partial", Reason: "missing_context",
 			Message: "部分包或类型信息不可用，请检查源码、依赖和构建条件。"})
 	}
 	return &g.Graph, nil
