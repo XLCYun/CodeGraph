@@ -36,7 +36,7 @@ func (f *source) issue(owner, kind, reason string, at ast.Node) {
 		msg = "函数值的运行时目标不确定。"
 	}
 	if reason == "missing_context" {
-		f.missingContext = true
+		f.missingContext[f.currentPackage] = true
 		msg = "无法加载此处引用的依赖。"
 	}
 	f.Issues = append(f.Issues, contract.Issue{SourceID: owner, Kind: kind,

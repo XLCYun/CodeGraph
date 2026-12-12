@@ -539,6 +539,56 @@ func Run(d Disk) { d.Save(); d.Missing() }
             g = self.call("build", ".", "--offline")
             self.assertCountEqual([o["name"] for o in g["objects"].values()], ["lib", "OnlyOnce"])
 
+    def test_missing_dependency_is_scoped_to_workspace_member(self):
+        self.make_module("api", "example.org/api", "package api\nfunc Good() {}\n")
+        self.make_module("client", "example.org/client",
+                         'package client\nimport "example.org/api"\nimport bad "example.invalid/missing"\n'
+                         'func Run() { api.Good(); bad.Fetch() }\n')
+        (self.root / "go.work").write_text("go 1.23.0\nuse (\n ./api\n ./client\n)\n")
+        g = self.call("build", ".", "--offline")
+        self.assertEqual([(i["project"]["root"], i["project"]["projectFile"], i["coverage"])
+                          for i in g["issues"] if "project" in i], [("client", "go.mod", "partial")])
+        self.assertEqual([g["objects"][r["targetId"]]["name"] for r in g["relations"]
+                          if r["kind"] == "call"], ["Good"])
+
+    def test_incomplete_method_signature_cannot_prove_implementation(self):
+        self.module("""package demo
+type Store interface { Save(Missing) }
+type Disk struct{}
+func (Disk) Save(OtherMissing) {}
+var _ Store = Disk{}
+""")
+        g = self.call("build", ".", "--offline")
+        self.assertTrue(g["issues"])
+        self.assertFalse([r for r in g["relations"] if r.get("semantic") == "code.implements"])
+
+    def test_workspace_honors_platform_and_excludes_tests(self):
+        source = self.make_module("lib", "example.org/lib", "package lib\nfunc Run(){ Platform() }\n")
+        (self.root / "go.work").write_text("go 1.23.0\nuse ./lib\n")
+        for name in ("linux", "windows"):
+            (source / f"os_{name}.go").write_text("package lib\nfunc Platform() {}\n")
+        (source / "extra.go").write_text("//go:build accidental\n\npackage lib\nfunc Extra() {}\n")
+        (source / "code_test.go").write_text("package lib\nfunc InTests() {}\n")
+        with patch.dict(os.environ, GOOS="linux", GOARCH="amd64", GOFLAGS="-tags=accidental",
+                        GOPACKAGESDRIVER="not-an-allowed-driver"):
+            g = self.call("build", ".", "--offline")
+        self.assertEqual(g["issues"], [])
+        self.assertCountEqual([o["name"] for o in g["objects"].values()], ["lib", "Run", "Platform"])
+        call, = [r for r in g["relations"] if r["kind"] == "call"]
+        self.assertEqual(g["objects"][call["targetId"]]["declarations"][0]["file"],
+                         "lib/os_linux.go")
+
+    def test_unknown_embedded_requirement_is_not_an_empty_interface(self):
+        self.module("""package demo
+type Store interface { Missing; Save() }
+type Disk struct{}
+func (Disk) Save() {}
+var _ Store = Disk{}
+""")
+        g = self.call("build", ".", "--offline")
+        self.assertTrue(g["issues"])
+        self.assertFalse([r for r in g["relations"] if r.get("semantic") == "code.implements"])
+
 
 if __name__ == "__main__":
     unittest.main()
