@@ -1,0 +1,42 @@
+name: Verify Go release
+
+on:
+  push:
+    branches: [codex/golang]
+    paths:
+      - '.github/workflows/verify-go-release.yml'
+      - 'releases/analyzer-go-*/SHA256SUMS'
+      - 'tools/verify_release.py'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native-install:
+    name: Install on ${{ matrix.host }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, host: linux_amd64 }
+          - { runner: ubuntu-24.04-arm, host: linux_arm64 }
+          - { runner: macos-15-intel, host: darwin_amd64 }
+          - { runner: macos-15, host: darwin_arm64 }
+          - { runner: windows-2025, host: windows_amd64 }
+          - { runner: windows-11-arm, host: windows_arm64 }
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: '1.26.12'
+          cache: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.13'
+      - name: Download CLI, verify automatic installation and reuse offline
+        run: python tools/verify_release.py releases/analyzer-go-v0.1.0-rc.1/SHA256SUMS --public ${{ matrix.host }}
