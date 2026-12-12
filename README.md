@@ -2,6 +2,8 @@
 
 CodeGraph 把一份固定的项目源码构建成一张静态代码图。图中保留参数和局部变量的声明、可确定的静态类型、已知的类型实现关系，以及每个调用点的绑定结果或未解析原因。
 
+**当前进度**　仓库已有接口草案和预期结果。Go 前端已在 Kubernetes 中做过局部验证，CodeGraph 分析器尚未实现。下一步是从[四个 Go 文件](examples/cross-file.md)生成并验证第一张图。详见[开发顺序与验收条件](docs/development-plan.md)。
+
 ## 对外接口 · v1 草案
 
 ```text
@@ -58,7 +60,7 @@ func Run(s Store) {
 - [提案 01](proposals/01-object-relation/README.md)保留了最初的跨语言设计和[九门语言示例](proposals/01-object-relation/examples.md)。当前契约以本页链接的四份 Schema 和接口约定为准。
 - [Go 分析器提案](proposals/go-analyzer/README.md)包含[架构图](proposals/go-analyzer/architecture.png)、[配置草案](proposals/go-analyzer/configuration-v2.schema.json)、[Kubernetes 验收基准](proposals/go-analyzer/kubernetes.md)和[版本与分发方案](proposals/go-analyzer/distribution.md)。方案待评审。
 
-本分支先确定数据接口和验收样例，尚未实现语言分析器。运行以下命令可检查 Schema、样例和跨对象约束。验证脚本使用 Python，构图引擎的实现语言待定。
+以下命令用 Python 检查 v1 Schema、已有 JSON 样例和跨对象约束。它只读取样例，不运行 Go 分析器。
 
 ```sh
 uv run --with jsonschema python tests/test_contract.py
