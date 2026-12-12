@@ -296,8 +296,8 @@ class CLITest(unittest.TestCase):
             ["go", "env", "GOHOSTOS", "GOHOSTARCH", "GOCACHE"], text=True
         ).splitlines()
         platform = f"{goos}_{arch}"
-        asset = f"codegraph-go_0.1.0_{platform}" + (".zip" if EXE else ".tar.gz")
-        archive = ROOT / "dist" / asset
+        asset = f"codegraph-go_0.1.0-rc.1_{platform}" + (".zip" if EXE else ".tar.gz")
+        archive = Path(os.environ.get("CODEGRAPH_DIST", ROOT / "dist")) / asset
         name = "codegraph-go" + EXE
         if EXE:
             with zipfile.ZipFile(archive) as z:
@@ -307,7 +307,7 @@ class CLITest(unittest.TestCase):
                 payload = z.extractfile(name).read()
         self.assertEqual(payload, (self.bin / name).read_bytes())
         cache = self.root / "Library/Caches" if sys.platform == "darwin" else self.root
-        program = (cache / "codegraph/analyzers/go/0.1.0" / platform
+        program = (cache / "codegraph/analyzers/go/0.1.0-rc.1" / platform
                    / hashlib.sha256(payload).hexdigest() / name)
         program.parent.mkdir(parents=True)
         program.write_bytes(payload)

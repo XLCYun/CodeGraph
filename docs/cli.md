@@ -74,11 +74,11 @@ codegraph build <projectRoot> [--config <file>] [--offline] [--timeout <duration
 
 `codegraph-go` 是 CodeGraph 提供的 Go 静态分析器。主程序不内置 Go 解析器，首次只安装主程序的用户可能没有这个配套程序。它与项目所需的 `go` 命令、标准库和第三方依赖分开管理。
 
-运行 `go run ./tools/build` 会在 `bin/` 写入两个程序，在 `dist/` 写入当前主机的语言包，并将支持包和可执行文件的 SHA-256 固定到 CLI 中。直接单独编译主程序会缺少校验数据。发布前请使用同一次构建的两个文件。
+运行 `go run ./tools/build` 会在 `bin/` 写入两个程序，在 `dist/` 写入当前主机的语言包，并将支持包和可执行文件的 SHA-256 固定到 CLI 中。直接单独编译主程序会缺少校验数据。本地开发请使用同一次构建的两个文件。预发布版 CLI 锁定了对应平台的线上制品。
 
-1. CLI 先校验同目录的程序，再查看用户缓存中的 `codegraph/analyzers/go/0.1.0/<os>_<arch>/<binary-sha256>/`。本地文件被篡改时拒绝启动。
-2. 两处都没有时，默认从 [GitHub Releases](https://github.com/XLCYun/CodeGraph/releases) 的精确标签 `analyzer-go-v0.1.0` 获取主机对应的制品。`--offline` 跳过下载并返回 `analysis_failed`。仓库配置不能更改下载地址。下载超时 1 分钟。
-3. 校验压缩包摘要、唯一的普通文件及其名称、程序摘要。压缩包限 64 MiB，程序限 128 MiB。校验通过后原子写入缓存，再启动。下载、校验或安装失败时保留原包。当前未发布真实 Release，下载测试用模拟 HTTP 响应。
+1. CLI 先校验同目录的程序，再查看用户缓存中的 `codegraph/analyzers/go/0.1.0-rc.1/<os>_<arch>/<binary-sha256>/`。本地文件被篡改时拒绝启动。
+2. 两处都没有时，默认从 [GitHub Releases](https://github.com/XLCYun/CodeGraph/releases) 的精确标签 `analyzer-go-v0.1.0-rc.1` 获取主机对应的制品。`--offline` 跳过下载并返回 `analysis_failed`。仓库配置不能更改下载地址。下载超时 1 分钟。
+3. 校验压缩包摘要、唯一的普通文件及其名称、程序摘要。压缩包限 64 MiB，程序限 128 MiB。校验通过后原子写入缓存，再启动。下载、校验或安装失败时保留原包。本机测试用模拟 HTTP 响应覆盖损坏归档。公开下载的复核方式见[分发文档](../proposals/go-analyzer/distribution.md)。
 
 ## 交付顺序
 

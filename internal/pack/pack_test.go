@@ -63,7 +63,7 @@ func TestDownloadVerifiedAndOffline(t *testing.T) {
 	s.BinarySHA = fmt.Sprintf("%x", sha256.Sum256([]byte("tool")))
 	c := &http.Client{Transport: transport(func(r *http.Request) (*http.Response, error) {
 		count++
-		expected := "https://github.com/XLCYun/CodeGraph/releases/download/analyzer-go-v0.1.0/" + s.Asset()
+		expected := "https://github.com/XLCYun/CodeGraph/releases/download/analyzer-go-v0.1.0-rc.1/" + s.Asset()
 		if r.URL.String() != expected || r.Method != "GET" {
 			t.Fatalf("unexpected request %v", r)
 		}

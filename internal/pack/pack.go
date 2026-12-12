@@ -19,7 +19,7 @@ type Spec struct {
 	BinarySHA, ArchiveSHA string
 }
 
-var Go = Spec{ID: "go", Version: "0.1.0"}
+var Go = Spec{ID: "go", Version: "0.1.0-rc.1"}
 var (
 	ErrUnavailable = errors.New("analyzer unavailable")
 	ErrIntegrity   = errors.New("invalid analyzer")
@@ -31,18 +31,26 @@ const maxArchive = 64 << 20
 const maxExecutable = 128 << 20
 
 func (s Spec) Entry() string {
+	return s.EntryFor(runtime.GOOS)
+}
+
+func (s Spec) EntryFor(goos string) string {
 	name := "codegraph-" + s.ID
-	if runtime.GOOS == "windows" {
+	if goos == "windows" {
 		name += ".exe"
 	}
 	return name
 }
 func (s Spec) Asset() string {
+	return s.AssetFor(runtime.GOOS, runtime.GOARCH)
+}
+
+func (s Spec) AssetFor(goos, arch string) string {
 	ext := ".tar.gz"
-	if runtime.GOOS == "windows" {
+	if goos == "windows" {
 		ext = ".zip"
 	}
-	return fmt.Sprintf("codegraph-%s_%s_%s%s", s.ID, s.Version, platform, ext)
+	return fmt.Sprintf("codegraph-%s_%s_%s_%s%s", s.ID, s.Version, goos, arch, ext)
 }
 
 func validDigest(s string) bool {

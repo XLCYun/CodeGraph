@@ -6,6 +6,15 @@ CodeGraph 把一份固定的项目源码构建成一张静态代码图。图中�
 
 ## 快速开始
 
+从 [Go 预发布版](https://github.com/XLCYun/CodeGraph/releases/tag/analyzer-go-v0.1.0-rc.1) 选择与运行主机匹配的 `codegraph_0.1.0-rc.1_<os>_<arch>` 压缩包。核对 SHA-256 后解压 CLI。首次在线执行会下载并校验该版本的 Go 分析器。后续可使用 `--offline`。离线机器也可以将同平台的 `codegraph-go` 解压到 CLI 旁边。详见[版本、校验和离线使用](proposals/go-analyzer/distribution.md)。
+
+```sh
+./codegraph build ./demo > graph.json
+./codegraph build ./demo --offline > offline.json
+```
+
+### 从源码构建
+
 在仓库根目录使用本机 Go SDK 构建。当前验证环境为 macOS ARM64、Go 1.23.8。首次构建 CodeGraph 需要取得本仓库的 Go 依赖。
 
 ```sh
@@ -13,7 +22,7 @@ go run ./tools/build
 bin/codegraph build . --offline > graph.json
 ```
 
-第二条命令分析 CodeGraph 自己。将 `.` 改为目标 Go 项目目录即可分析其他模块或工作区。调用方只需要执行 `codegraph`，将同次构建的 `codegraph-go` 保留在它旁边。语言支持包尚未发布到 GitHub Releases。目标项目的 Go SDK 和依赖由使用者提供。
+第二条命令分析 CodeGraph 自己。将 `.` 改为目标 Go 项目目录即可分析其他模块或工作区。调用方只需要执行 `codegraph`，将同次构建的 `codegraph-go` 保留在它旁边。本地构建的程序摘要可能与预发布版不同，两个程序应配套使用。目标项目的 Go SDK 和依赖由使用者提供。
 
 ```sh
 bin/codegraph build ./demo --config ci.json --offline > demo-graph.json
