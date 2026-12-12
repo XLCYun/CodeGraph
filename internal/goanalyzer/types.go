@@ -53,11 +53,11 @@ func (f *source) implements(actual, want types.Type) {
 	if p, ok := v.(*types.Pointer); ok {
 		base = types.Unalias(p.Elem())
 	}
-	if named, ok := base.(*types.Named); !ok || named.TypeParams().Len() != named.TypeArgs().Len() || types.IsInterface(named) {
+	if named, ok := base.(*types.Named); !ok || f.conflicts[named.Obj()] || named.TypeParams().Len() != named.TypeArgs().Len() || types.IsInterface(named) {
 		return
 	}
 	t, ok := types.Unalias(want).(*types.Named)
-	if !ok || t.TypeParams().Len() != t.TypeArgs().Len() {
+	if !ok || f.conflicts[t.Obj()] || t.TypeParams().Len() != t.TypeArgs().Len() {
 		return
 	}
 	iface, ok := t.Underlying().(*types.Interface)
@@ -85,7 +85,7 @@ func (f *source) implements(actual, want types.Type) {
 		for i := 0; i < part.NumExplicitMethods(); i++ {
 			m := part.ExplicitMethod(i)
 			sel := methods.Lookup(m.Pkg(), m.Name())
-			if sel == nil || !resolved(m.Type()) || !resolved(sel.Obj().Type()) {
+			if sel == nil || f.conflicts[origin(sel.Obj())] || f.conflicts[m.Origin()] || !resolved(m.Type()) || !resolved(sel.Obj().Type()) {
 				return false
 			}
 			matches = append(matches, match{sel.Obj(), m})

@@ -28,7 +28,8 @@ func (im imports) Import(path string) (*types.Package, error) {
 // Use the SDK's selected files, module version, and target sizes. Dependencies
 // only need declarations. Keeping their typed package rather than their syntax
 // lets one checker hand off canonical types to each subsequent importer.
-func checkPackage(pkg *packages.Package, fset *token.FileSet, source bool, focus *fileSelection) {
+func (g *graph) checkPackage(pkg *packages.Package, fset *token.FileSet, source bool) {
+	focus := g.selection
 	if pkg.PkgPath == "unsafe" {
 		pkg.Types = types.Unsafe
 		return
@@ -97,6 +98,9 @@ func checkPackage(pkg *packages.Package, fset *token.FileSet, source bool, focus
 	}
 	var err error
 	pkg.Types, err = cfg.Check(pkg.PkgPath, fset, files, info)
+	if err != nil && pkg.Types != nil {
+		g.recordConflicts(pkg.Types, files, info)
+	}
 	if focus != nil {
 		focus.index(pkg, files, info)
 		if source {

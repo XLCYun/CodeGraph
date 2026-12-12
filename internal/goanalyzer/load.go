@@ -158,7 +158,7 @@ func Stream(ctx context.Context, req contract.Request, emit func(*contract.Graph
 			return
 		}
 		isRoot := roots[pkg]
-		checkPackage(pkg, fset, isRoot, focus)
+		g.checkPackage(pkg, fset, isRoot)
 		// A dependency may still export usable declarations after a type
 		// error. Propagate gaps through external imports to their first
 		// project consumer, without discarding proven bindings or marking

@@ -24,6 +24,7 @@ type graph struct {
 	reported       map[string]bool
 	missingContext map[*types.Package]bool
 	typeErrors     map[token.Pos]bool
+	conflicts      map[types.Object]bool
 	initializers   map[string]string
 	constructed    typeutil.Map
 	sourcePackages map[*types.Package]bool
@@ -34,6 +35,7 @@ func newGraph() *graph {
 	return &graph{
 		Graph:          contract.Graph{Objects: map[string]*contract.Object{}, Relations: []contract.Relation{}, Issues: []contract.Issue{}},
 		ids:            map[types.Object]string{},
+		conflicts:      map[types.Object]bool{},
 		packages:       map[*types.Package]string{},
 		sourcePackages: map[*types.Package]bool{},
 		facts:          map[[3]string]bool{}, reported: map[string]bool{},
@@ -105,7 +107,10 @@ func (f *source) site(n ast.Node) *contract.Location {
 }
 
 func (f *source) declare(name *ast.Ident, category, kind, parent string, extent ast.Node) string {
-	obj := f.info.Defs[name]
+	return f.declareObject(f.info.Defs[name], name, category, kind, parent, extent)
+}
+
+func (f *source) declareObject(obj types.Object, name *ast.Ident, category, kind, parent string, extent ast.Node) string {
 	if obj == nil || name.Name == "_" {
 		return ""
 	}
@@ -179,6 +184,30 @@ func (f *source) walk(visit func(ast.Node, string)) {
 	})
 }
 
+// A receiver can use an alias of T, of *T or of the element in *T.
+// Method ownership always follows the original named type.
+func receiverBase(t types.Type) (*types.Named, string) {
+	t = types.Unalias(t)
+	receiver := "value"
+	if ptr, ok := t.(*types.Pointer); ok {
+		t, receiver = types.Unalias(ptr.Elem()), "pointer"
+	}
+	named, _ := t.(*types.Named)
+	return named, receiver
+}
+
+func (g *graph) methodOwner(t types.Type, fallback string) (parent, kind, receiver string) {
+	named, receiver := receiverBase(t)
+	if named == nil {
+		return fallback, "method", receiver
+	}
+	parent = g.target(named.Obj())
+	if types.IsInterface(named) {
+		return parent, "interface_method", ""
+	}
+	return parent, "method", receiver
+}
+
 func (f *source) declarations() {
 	f.walk(func(n ast.Node, owner string) {
 		switch x := n.(type) {
@@ -202,14 +231,7 @@ func (f *source) declarations() {
 		case *ast.FuncDecl:
 			parent, kind, recv := owner, "function", ""
 			if x.Recv != nil && len(x.Recv.List) > 0 {
-				t := f.info.TypeOf(x.Recv.List[0].Type)
-				kind, recv = "method", "value"
-				if p, ok := t.(*types.Pointer); ok {
-					t, recv = p.Elem(), "pointer"
-				}
-				if named, ok := t.(*types.Named); ok {
-					parent = f.target(named.Obj())
-				}
+				parent, kind, recv = f.methodOwner(f.info.TypeOf(x.Recv.List[0].Type), owner)
 			}
 			id := f.declare(x.Name, "callable", kind, parent, x)
 			f.owners[x] = id
@@ -223,13 +245,19 @@ func (f *source) declarations() {
 			d.Extent = &r
 			f.Objects[id].Declarations = []contract.Location{*d}
 			f.owners[x] = id
+		case *ast.CaseClause:
+			// In a type switch each clause has a different variable, even
+			// though they all share the declaration position in the guard.
+			if v, ok := f.info.Implicits[x].(*types.Var); ok && v.Name() != "_" {
+				name := &ast.Ident{NamePos: v.Pos(), Name: v.Name()}
+				id := f.declareObject(v, name, "value", "local_variable", owner, nil)
+				f.fact(id, f.typeID(v.Type()), "code.has_type")
+			}
 		case *ast.Field:
 			for _, name := range x.Names {
 				switch obj := f.info.Defs[name].(type) {
 				case *types.Func:
 					f.owners[x] = f.declare(name, "callable", "interface_method", owner, x)
-				case *types.TypeName:
-					f.declare(name, "type", "type_parameter", owner, nil)
 				case *types.Var:
 					kind := "parameter"
 					if obj.IsField() {
@@ -240,6 +268,13 @@ func (f *source) declarations() {
 			}
 		case *ast.Ident:
 			switch obj := f.info.Defs[x].(type) {
+			case *types.TypeName:
+				// This covers both type parameter fields and declarations
+				// inside generic receiver expressions such as Box[T].
+				if _, ok := obj.Type().(*types.TypeParam); ok {
+					f.declare(x, "type", "type_parameter", owner, nil)
+					f.skip[x] = true
+				}
 			case *types.Var:
 				kind := "local_variable"
 				if obj.IsField() {
@@ -273,14 +308,19 @@ func (g *graph) packageID(p *types.Package) string {
 	return id
 }
 
-func (g *graph) target(obj types.Object) string {
-	if obj == nil {
-		return ""
-	}
+func origin(obj types.Object) types.Object {
 	if fn, ok := obj.(*types.Func); ok {
-		obj = fn.Origin()
+		return fn.Origin()
 	} else if v, ok := obj.(*types.Var); ok {
-		obj = v.Origin()
+		return v.Origin()
+	}
+	return obj
+}
+
+func (g *graph) target(obj types.Object) string {
+	obj = origin(obj)
+	if obj == nil || g.conflicts[obj] {
+		return ""
 	}
 	if id := g.ids[obj]; id != "" {
 		return id

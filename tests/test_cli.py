@@ -118,6 +118,39 @@ class CLITest(unittest.TestCase):
         self.assertGraph(self.call("build", ".", "--offline"), expected)
         self.assertEqual(before, {p: p.read_bytes() for p in self.root.iterdir()})
 
+    def test_conflicting_declarations_never_pick_a_recovered_target(self):
+        self.module("package demo\nfunc Run() { Save(); Good() }\nfunc Good() {}\n")
+        (self.root / "save.go").write_text("package demo\nfunc Save() {}\n")
+        for name in ("a.go", "z.go"):
+            extra = self.root / name
+            extra.write_text("package demo\nfunc Save() {}\n")
+            for selection in (("--file", "run.go"), ()):
+                with self.subTest(name=name, files=selection):
+                    graph = self.call("build", ".", "--offline", *selection)
+                    self.assertEqual([graph["objects"][r["targetId"]]["name"]
+                                      for r in graph["relations"] if r["kind"] == "call"], ["Good"])
+                    issues = [i for i in graph["issues"] if i.get("kind") == "call"]
+                    self.assertEqual([(i["reason"], i["site"]) for i in issues], [
+                        ("ambiguous", {"file": "run.go", "start": [1, 13], "end": [1, 17]})])
+            extra.unlink()
+
+    def test_conflicting_members_are_scoped_to_their_receiver_and_package(self):
+        self.module('package demo\nimport "example.org/demo/db"\n'
+                    'func Run(a db.A, b db.B) { a.Save(); b.Save(); db.Open(); _ = db.Count }\n')
+        db = self.root / "db"
+        db.mkdir()
+        (db / "one.go").write_text(
+            "package db\ntype A struct{}\ntype B struct{}\nfunc (A) Save() {}\n"
+            "func (B) Save() {}\nfunc Open() {}\nvar Count int\n")
+        (db / "two.go").write_text("package db\nfunc (*A) Save() {}\nfunc Open() {}\nvar Count int\n")
+        for scope in ((), ("--file", "run.go")):
+            graph = self.call("build", ".", "--offline", *scope)
+            objects = graph["objects"]
+            calls = [objects[r["targetId"]] for r in graph["relations"] if r["kind"] == "call"]
+            self.assertEqual([(objects[c["parentId"]]["name"], c["name"]) for c in calls], [("B", "Save")])
+            self.assertCountEqual([i["kind"] for i in graph["issues"] if i["reason"] == "ambiguous"
+                                   and i["site"]["file"] == "run.go"], ["call", "call", "reference"])
+
     def test_selected_file_keeps_only_direct_declarations(self):
         self.module("package demo\nfunc Run() { Save() }\n")
         (self.root / "save.go").write_text(
@@ -311,12 +344,52 @@ func Next() {}
                                       ("run.go", [6, len(prefix.encode("utf-16-le")) // 2],
                                        "two/save.go")])
 
+    def test_dynamic_call_sites_use_the_function_value_name(self):
+        self.module("""package demo
+type Hooks struct { actions []func() }
+func Factory() func() { return nil }
+func Run(fs [][]func(), h Hooks, p *func()) {
+    fs[0][1]()
+    (h.actions[0])()
+    (*p)()
+    Factory()()
+}
+""")
+        graph = self.call("build", ".", "--offline")
+        self.assertEqual([(i["reason"], i["site"]["start"], i["site"]["end"]) for i in graph["issues"]],
+                         [("dynamic", [4, 4], [4, 6]), ("dynamic", [5, 7], [5, 14]),
+                          ("dynamic", [6, 6], [6, 7]), ("dynamic", [7, 13], [7, 14])])
+        self.assertEqual([graph["objects"][r["targetId"]]["name"]
+                          for r in graph["relations"] if r["kind"] == "call"], ["Factory"])
+
     def test_dynamic_call_and_conversion(self):
         self.module("package demo\ntype Amount int\nfunc Save() {}\n"
                     "func Run() { _ = Amount(1); callback := Save; callback() }\n")
         graph = self.call("build", ".", "--offline")
         self.assertFalse([r for r in graph["relations"] if r["kind"] == "call"])
         self.assertEqual([i["reason"] for i in graph["issues"]], ["dynamic"])
+
+    def test_variadic_interface_bindings_include_each_concrete_argument(self):
+        self.module("""package demo
+type Store interface { Save() }
+type Disk struct{}
+type Memory struct{}
+func (Disk) Save() {}
+func (*Memory) Save() {}
+func Use(n int, stores ...Store) {}
+func Run(stores []Store) {
+    Use(0)
+    Use(1, Disk{}, &Memory{})
+    Use(2, stores...)
+}
+""")
+        graph = self.call("build", ".", "--offline")
+        self.assertEqual(graph["issues"], [])
+        objects = graph["objects"]
+        implementations = [r for r in graph["relations"] if r.get("semantic") == "code.implements"]
+        self.assertCountEqual([(objects[r["sourceId"]]["name"] or objects[r["sourceId"]]["signature"],
+                                objects[r["targetId"]]["name"]) for r in implementations],
+                              [("Disk", "Store"), ("*Memory", "Store"), ("Save", "Save"), ("Save", "Save")])
 
     def test_pointer_only_implementation(self):
         self.module("package demo\ntype Store interface { Save() }\ntype Disk struct{}\n"
@@ -561,6 +634,45 @@ func Run(other Box[string]) {
                                if r["kind"] == "call"], ["interface_method", "method"])
         self.assertTrue(any(names[r["targetId"]] == "V" and r.get("semantic") == "code.reads"
                             for r in g["relations"]))
+
+    def test_constants_keep_declared_and_inferred_types(self):
+        self.module("""package demo
+type Count int
+const N Count = 1
+const M = Count(2)
+func Run() { const A, B Count = N, M; const C = B }
+""")
+        graph = self.call("build", ".", "--offline")
+        self.assertEqual(graph["issues"], [])
+        objects = graph["objects"]
+        edges = [r for r in graph["relations"] if r.get("semantic") == "code.has_type"
+                 and objects[r["sourceId"]]["kind"] == "constant"]
+        self.assertCountEqual([(objects[r["sourceId"]]["name"], objects[r["targetId"]]["name"], r["kind"])
+                               for r in edges], [(n, "Count", "reference") for n in ("N", "A", "B")]
+                              + [(n, "Count", "structural") for n in ("M", "C")])
+        self.assertFalse(any(r.get("semantic") == "code.type_use" and r["site"]["start"][0] == 2
+                             for r in graph["relations"]))
+
+    def test_range_assignment_and_keyed_field_writes(self):
+        self.module("""package demo
+type Data struct{ N int }
+func Run(xs []int, i, v int, d Data) {
+    for i, v = range xs { }
+    for d.N = range xs { }
+    _ = Data{N:v}
+    _ = map[int]int{i:v}
+}
+""")
+        graph = self.call("build", ".", "--offline")
+        self.assertEqual(graph["issues"], [])
+        accesses = [(r["site"]["start"][0], graph["objects"][r["targetId"]]["name"], r["semantic"])
+                    for r in graph["relations"] if r.get("semantic") in ("code.reads", "code.writes")]
+        self.assertCountEqual(accesses, [
+            (3, "i", "code.writes"), (3, "v", "code.writes"), (3, "xs", "code.reads"),
+            (4, "d", "code.reads"), (4, "N", "code.writes"), (4, "xs", "code.reads"),
+            (5, "N", "code.writes"), (5, "v", "code.reads"),
+            (6, "i", "code.reads"), (6, "v", "code.reads"),
+        ])
 
     def test_read_modify_write_sites(self):
         self.module("package demo\nfunc Run(n int) {\n n++\n n += 1\n n = 2\n}\n")

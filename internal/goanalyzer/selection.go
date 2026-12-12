@@ -212,19 +212,7 @@ func (g *graph) contextTarget(obj types.Object, category, kind string) string {
 	switch v := obj.(type) {
 	case *types.Func:
 		if recv := v.Signature().Recv(); recv != nil && kind != "interface_method" {
-			t := recv.Type()
-			receiver = "value"
-			if ptr, ok := t.(*types.Pointer); ok {
-				t = ptr.Elem()
-				receiver = "pointer"
-			}
-			if n, ok := t.(*types.Named); ok {
-				parent = g.target(n.Obj())
-				if types.IsInterface(n) {
-					kind = "interface_method"
-					receiver = ""
-				}
-			}
+			parent, kind, receiver = g.methodOwner(recv.Type(), parent)
 		}
 	case *types.TypeName:
 		if k := g.selection.kinds[v]; k != "" {
