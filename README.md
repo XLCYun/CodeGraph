@@ -56,6 +56,7 @@ func Run(s Store) {
 - [接口约定](docs/contract.md)说明项目发现、对象身份、关系方向、源码范围、分析缺口和失败行为。
 - [术语表](GLOSSARY.md)和[跨文件示例](examples/cross-file.md)说明如何从同一张图追踪声明、类型和引用。
 - [提案 01](proposals/01-object-relation/README.md)保留了最初的跨语言设计和[九门语言示例](proposals/01-object-relation/examples.md)。当前契约以本页链接的四份 Schema 和接口约定为准。
+- [Go 分析器提案](proposals/go-analyzer/README.md)说明如何从 Go 项目获取静态绑定、区分值与指针的接口实现，并用现有样例验收。方案待评审。
 
 本分支先确定数据接口和验收样例，尚未实现语言分析器。运行以下命令可检查 Schema、样例和跨对象约束。验证脚本使用 Python，构图引擎的实现语言待定。
 
