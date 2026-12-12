@@ -1,0 +1,27 @@
+{
+  "objects": {
+    "o1": {"kind": "type", "name": "Disk", "declarations": [{"file": "disk.go", "start": [2, 5], "end": [2, 9]}]},
+    "o2": {"kind": "method", "name": "Save", "parentId": "o1", "declarations": [{"file": "disk.go", "start": [4, 12], "end": [4, 16]}]},
+    "o3": {"kind": "type", "name": "Memory", "declarations": [{"file": "memory.go", "start": [2, 5], "end": [2, 11]}]},
+    "o4": {"kind": "method", "name": "Save", "parentId": "o3", "declarations": [{"file": "memory.go", "start": [4, 14], "end": [4, 18]}]},
+    "o5": {"kind": "interface", "name": "Store", "declarations": [{"file": "store.go", "start": [2, 5], "end": [2, 10]}]},
+    "o6": {"kind": "method", "name": "Save", "parentId": "o5", "declarations": [{"file": "store.go", "start": [2, 22], "end": [2, 26]}]},
+    "o7": {"kind": "function", "name": "Run", "declarations": [{"file": "run.go", "start": [2, 5], "end": [2, 8]}]},
+    "o8": {"kind": "parameter", "name": "d", "parentId": "o7", "declarations": [{"file": "run.go", "start": [2, 9], "end": [2, 10]}]},
+    "o9": {"kind": "parameter", "name": "s", "parentId": "o7", "declarations": [{"file": "run.go", "start": [2, 17], "end": [2, 18]}]}
+  },
+  "relations": [
+    {"sourceId": "o2", "kind": "reference", "targetId": "o1", "site": {"file": "disk.go", "start": [4, 6], "end": [4, 10]}},
+    {"sourceId": "o4", "kind": "reference", "targetId": "o3", "site": {"file": "memory.go", "start": [4, 6], "end": [4, 12]}},
+    {"sourceId": "o8", "kind": "reference", "targetId": "o1", "site": {"file": "run.go", "start": [2, 11], "end": [2, 15]}},
+    {"sourceId": "o9", "kind": "reference", "targetId": "o5", "site": {"file": "run.go", "start": [2, 19], "end": [2, 24]}},
+    {"sourceId": "o7", "kind": "reference", "targetId": "o8", "site": {"file": "run.go", "start": [3, 1], "end": [3, 2]}},
+    {"sourceId": "o7", "kind": "call", "targetId": "o2", "site": {"file": "run.go", "start": [3, 3], "end": [3, 7]}},
+    {"sourceId": "o7", "kind": "reference", "targetId": "o9", "site": {"file": "run.go", "start": [4, 1], "end": [4, 2]}},
+    {"sourceId": "o7", "kind": "call", "targetId": "o6", "site": {"file": "run.go", "start": [4, 3], "end": [4, 7]}},
+    {"sourceId": "o7", "kind": "reference", "targetId": "o8", "site": {"file": "run.go", "start": [5, 1], "end": [5, 2]}}
+  ],
+  "issues": [
+    {"sourceId": "o7", "kind": "call", "reason": "unresolved", "site": {"file": "run.go", "start": [5, 3], "end": [5, 10]}, "message": "Disk has no method Missing"}
+  ]
+}

@@ -1,0 +1,81 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "CodeGraph",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["objects", "relations", "issues"],
+  "properties": {
+    "objects": {
+      "type": "object",
+      "propertyNames": { "$ref": "#/$defs/id" },
+      "additionalProperties": { "$ref": "#/$defs/object" }
+    },
+    "relations": { "type": "array", "items": { "$ref": "#/$defs/relation" } },
+    "issues": { "type": "array", "items": { "$ref": "#/$defs/issue" } }
+  },
+  "$defs": {
+    "id": { "type": "string", "minLength": 1 },
+    "position": {
+      "description": "从 0 开始的行号与 UTF-16 列号。",
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 2,
+      "items": { "type": "integer", "minimum": 0 }
+    },
+    "location": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["file", "start", "end"],
+      "properties": {
+        "file": {
+          "type": "string",
+          "pattern": "^[^/\\\\]+(/[^/\\\\]+)*$",
+          "not": { "pattern": "^[A-Za-z]:|(^|/)\\.{1,2}(/|$)" }
+        },
+        "start": { "$ref": "#/$defs/position" },
+        "end": { "$ref": "#/$defs/position" }
+      }
+    },
+    "object": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "name", "declarations"],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "minLength": 1,
+          "examples": ["module", "type", "interface", "function", "method", "field", "parameter", "variable"]
+        },
+        "name": { "type": "string", "minLength": 1 },
+        "parentId": { "$ref": "#/$defs/id" },
+        "declarations": { "type": "array", "items": { "$ref": "#/$defs/location" } }
+      }
+    },
+    "relationKind": { "enum": ["call", "reference"] },
+    "relation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sourceId", "targetId", "kind", "site"],
+      "properties": {
+        "sourceId": { "$ref": "#/$defs/id" },
+        "targetId": { "$ref": "#/$defs/id" },
+        "kind": { "$ref": "#/$defs/relationKind" },
+        "site": { "$ref": "#/$defs/location" }
+      }
+    },
+    "issue": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["reason", "message"],
+      "properties": {
+        "reason": { "enum": ["unresolved", "ambiguous", "dynamic", "missing_context"] },
+        "message": { "type": "string", "minLength": 1 },
+        "sourceId": { "$ref": "#/$defs/id" },
+        "kind": { "$ref": "#/$defs/relationKind" },
+        "site": { "$ref": "#/$defs/location" }
+      },
+      "if": { "properties": { "reason": { "const": "missing_context" } } },
+      "else": { "required": ["sourceId", "kind", "site"] }
+    }
+  }
+}
