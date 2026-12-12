@@ -3,6 +3,8 @@ package goanalyzer
 
 import (
 	"context"
+	"go/token"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,7 +17,12 @@ import (
 // SourceFiles returns the Go loader's ordinary source set for coverage checks.
 // Inventory does not require parsing or type checking the entire workspace.
 func SourceFiles(ctx context.Context, req contract.Request) ([]string, *contract.Failure) {
-	pkgs, err := load(ctx, req, packages.NeedName|packages.NeedFiles|packages.NeedModule)
+	tmp, e := os.MkdirTemp("", "codegraph-go-*")
+	if e != nil {
+		return nil, storageFailure()
+	}
+	defer os.RemoveAll(tmp)
+	pkgs, err := load(ctx, req, tmp, packages.NeedName|packages.NeedFiles|packages.NeedModule)
 	if err != nil {
 		return nil, err
 	}
@@ -39,7 +46,7 @@ func SourceFiles(ctx context.Context, req contract.Request) ([]string, *contract
 	return files, nil
 }
 
-func load(ctx context.Context, req contract.Request, mode packages.LoadMode, selection ...string) ([]*packages.Package, *contract.Failure) {
+func load(ctx context.Context, req contract.Request, tmp string, mode packages.LoadMode, selection ...string) ([]*packages.Package, *contract.Failure) {
 	p := req.Project
 	dir := filepath.Join(req.ProjectRoot, p.Root)
 	if _, ok := contract.Within(req.ProjectRoot, filepath.Join(dir, p.ProjectFile)); !ok {
@@ -63,13 +70,7 @@ func load(ctx context.Context, req contract.Request, mode packages.LoadMode, sel
 			return nil, contract.Fail("analysis_failed", "请在 PATH 中选择与 goRoot 匹配的 Go SDK。")
 		}
 	}
-	// Even a readonly module query may update sums. Give it private copies.
-	tmp, err := os.MkdirTemp("", "codegraph-go-*")
 	failed := contract.Fail("analysis_failed", "无法加载 Go 模块，请检查本机 SDK、项目入口和已准备的依赖。")
-	if err != nil {
-		return nil, failed
-	}
-	defer os.RemoveAll(tmp)
 	cfg := &packages.Config{Context: ctx, Dir: dir, Env: env, Mode: mode,
 		BuildFlags: []string{"-buildvcs=false"}}
 	patterns, err := projectPatterns(cfg, req.ProjectRoot, p.ProjectFile, tmp)
@@ -86,38 +87,126 @@ func load(ctx context.Context, req contract.Request, mode packages.LoadMode, sel
 	return pkgs, nil
 }
 
-// Build uses all discovered package roots in production. The optional
-// selection lets offline regression runs project a bounded set of packages
-// while retaining the complete module and workspace context.
+// Build keeps a graph in memory for bounded selections such as the reference
+// tests. The analyzer binary uses Stream to release each package after use.
 func Build(ctx context.Context, req contract.Request, selection ...string) (*contract.Graph, *contract.Failure) {
-	pkgs, failure := load(ctx, req, packages.LoadSyntax|packages.NeedModule, selection...)
+	result := contract.Graph{Objects: map[string]*contract.Object{}, Relations: []contract.Relation{}, Issues: []contract.Issue{}}
+	err := Stream(ctx, req, func(part *contract.Graph) error {
+		maps.Copy(result.Objects, part.Objects)
+		result.Relations = append(result.Relations, part.Relations...)
+		result.Issues = append(result.Issues, part.Issues...)
+		return nil
+	}, selection...)
+	if err != nil {
+		return nil, err
+	}
+	return &result, nil
+}
+
+func storageFailure() *contract.Failure {
+	return contract.Fail("analysis_failed", "无法暂存构图结果，请检查临时目录和可用空间。")
+}
+
+// Stream retains one shared package identity per import graph. Check dependencies
+// first so all cross-package references can use their original declarations.
+func Stream(ctx context.Context, req contract.Request, emit func(*contract.Graph) error, selection ...string) *contract.Failure {
+	tmp, err := os.MkdirTemp("", "codegraph-go-*")
+	if err != nil {
+		return storageFailure()
+	}
+	defer os.RemoveAll(tmp)
+	const mode = packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles | packages.NeedImports | packages.NeedDeps | packages.NeedModule | packages.NeedTypesSizes
+	pkgs, failure := load(ctx, req, tmp, mode, selection...)
 	if failure != nil {
-		return nil, failure
+		return failure
+	}
+	roots := make(map[*packages.Package]bool, len(pkgs))
+	for _, p := range pkgs {
+		roots[p] = true
 	}
 	failed := contract.Fail("analysis_failed", "项目没有可用的 Go 包或源码不可读取。")
 	g := newGraph()
-	var files []*source
-	unavailable := map[*packages.Package]bool{}
-	for _, pkg := range pkgs {
-		if len(pkg.Syntax) == 0 || pkg.TypesInfo == nil || pkg.Types == nil || pkg.Name == "" {
-			// Packages with only test files are intentionally outside this load.
-			unavailable[pkg] = len(pkg.Errors) > 0 || len(pkg.CompiledGoFiles) > 0
-			continue
+	fset := token.NewFileSet()
+	reported := map[string]bool{}
+	count := 0
+	packages.Visit(pkgs, func(*packages.Package) bool { return failure == nil }, func(pkg *packages.Package) {
+		if failure != nil {
+			return
 		}
-		for _, e := range pkg.TypeErrors {
-			g.typeErrors[e.Pos] = true
+		if ctx.Err() != nil {
+			failure = failed
+			return
 		}
-		for _, tree := range pkg.Syntax {
-			f, err := g.source(req.ProjectRoot, pkg, tree)
-			if err != nil {
-				return nil, failed
+		isRoot := roots[pkg]
+		checkPackage(pkg, fset, isRoot)
+		// A dependency may still export usable declarations after a type
+		// error. Propagate gaps through external imports to their first
+		// project consumer, without discarding proven bindings or marking
+		// unrelated workspace members as incomplete.
+		for _, dep := range pkg.Imports {
+			if !roots[dep] && (dep.IllTyped || dep.Types == nil) {
+				if isRoot {
+					g.missingContext[pkg.Types] = true
+				}
+				pkg.IllTyped = true
+				break
 			}
-			files = append(files, f)
-			f.types()
 		}
+		if !isRoot {
+			return
+		}
+		if len(pkg.Syntax) > 0 && pkg.TypesInfo != nil && pkg.Types != nil && pkg.Name != "" {
+			if err := g.project(req.ProjectRoot, pkg); err != nil {
+				failure = failed
+				return
+			}
+			count++
+		}
+		if g.incomplete(pkg) {
+			scope := req.Project.Scope()
+			if scope.ProjectFile == "go.work" && pkg.Module != nil && pkg.Module.Dir != "" {
+				if rel, ok := contract.Within(req.ProjectRoot, pkg.Module.Dir); ok {
+					scope.Root = rel
+					scope.ProjectFile = "go.mod"
+				}
+			}
+			key := filepath.Join(scope.Root, scope.ProjectFile)
+			if !reported[key] {
+				reported[key] = true
+				g.Issues = append(g.Issues, contract.Issue{Project: scope, Stage: "analysis", Coverage: "partial", Reason: "missing_context",
+					Message: "部分包或类型信息不可用，请检查源码、依赖和构建条件。"})
+			}
+		}
+		if err := emit(&g.Graph); err != nil {
+			failure = storageFailure()
+			return
+		}
+		g.Graph = contract.Graph{Objects: map[string]*contract.Object{}}
+		pkg.Syntax, pkg.TypesInfo, pkg.TypeErrors = nil, nil, nil
+		clear(g.typeErrors)
+		clear(g.reported)
+	})
+	if failure != nil {
+		return failure
 	}
-	if len(files) == 0 {
-		return nil, failed
+	if count == 0 {
+		return failed
+	}
+	return nil
+}
+
+func (g *graph) project(root string, pkg *packages.Package) error {
+	for _, e := range pkg.TypeErrors {
+		g.typeErrors[e.Pos] = true
+	}
+	files := make([]*source, 0, len(pkg.Syntax))
+	for _, tree := range pkg.Syntax {
+		f, err := g.source(root, pkg, tree)
+		if err != nil {
+			return err
+		}
+		files = append(files, f)
+		f.types()
 	}
 	for _, f := range files {
 		f.declarations()
@@ -125,36 +214,17 @@ func Build(ctx context.Context, req contract.Request, selection ...string) (*con
 	for _, f := range files {
 		f.bindings()
 	}
-	reported := map[string]bool{}
-	for _, pkg := range pkgs {
-		partial := unavailable[pkg] || g.missingContext[pkg.Types]
-		for _, e := range pkg.Errors {
-			// go list -export can repeat a type diagnostic as a package log.
-			// Keep the precise go/types diagnostic instead of counting it twice.
-			if e.Kind == packages.ListError && e.Pos == "" && len(pkg.TypeErrors) > 0 && strings.HasPrefix(e.Msg, "# "+pkg.PkgPath+"\n") {
-				continue
-			}
-			if !g.reported[e.Pos] {
-				partial = true
-			}
-		}
-		if !partial {
-			continue
-		}
-		scope := req.Project.Scope()
-		if scope.ProjectFile == "go.work" && pkg.Module != nil && pkg.Module.Dir != "" {
-			if rel, ok := contract.Within(req.ProjectRoot, pkg.Module.Dir); ok {
-				scope.Root = rel
-				scope.ProjectFile = "go.mod"
-			}
-		}
-		key := filepath.Join(scope.Root, scope.ProjectFile)
-		if reported[key] {
-			continue
-		}
-		reported[key] = true
-		g.Issues = append(g.Issues, contract.Issue{Project: scope, Stage: "analysis", Coverage: "partial", Reason: "missing_context",
-			Message: "部分包或类型信息不可用，请检查源码、依赖和构建条件。"})
+	return nil
+}
+
+func (g *graph) incomplete(pkg *packages.Package) bool {
+	if len(pkg.Syntax) == 0 && len(pkg.CompiledGoFiles) > 0 || g.missingContext[pkg.Types] {
+		return true
 	}
-	return &g.Graph, nil
+	for _, e := range pkg.Errors {
+		if !g.reported[e.Pos] {
+			return true
+		}
+	}
+	return false
 }

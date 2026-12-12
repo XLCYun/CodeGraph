@@ -3,13 +3,14 @@
 ## 调用方只运行一个命令
 
 ```sh
-codegraph build <projectRoot> [--config <file>] [--offline]
+codegraph build <projectRoot> [--config <file>] [--offline] [--timeout <duration>]
 ```
 
 选用 Go 编写统一 CLI。命令行能被终端、CI 和其他语言以相同方式调用，调用方只需读写 CLI 的标准流。无需启动常驻服务。后续 SDK 可以封装这条命令。主程序不链接各语言的解析器。
 
 - `projectRoot` 是必填目录，按调用方工作目录解析。`--config` 对应 `BuildRequest.configPath`，相对路径以项目根为准。省略时读取根目录的 `codegraph.json`，文件不存在则自动发现入口。
 - `--offline` 是调用方的安装策略，不写入项目配置。只使用本机已有的匹配支持包。默认按需下载的范围只有 CodeGraph 官方分析器。项目 SDK 和依赖仍由用户提供。
+- `--timeout` 限制每个分析器子进程的运行时间，默认 `15m`，也可写成 `--timeout=90s`。使用带单位的正时长。下载、主程序校验及向调用方写出结果的时间另计。调用方需要限制整条命令时，应同时设置作业时限。
 - 用重定向保存结果，例如 `codegraph build ./demo --config ci.json > graph.json`。调用方应先检查退出码，再解析对应的输出流。
 
 | 退出码 | stdout | stderr |
@@ -38,8 +39,15 @@ codegraph build <projectRoot> [--config <file>] [--offline]
 - 本机 PATH 选择项目 SDK。配置中可用 `environment.goRoot` 核对这套 SDK，用 `environment.goModCache` 指定已有模块缓存。环境路径相对各项目入口目录解析，支持 `${NAME}`。不运行项目指定的程序，不自动更换 SDK。
 - 只处理当前 `GOOS`、`GOARCH` 选中的普通包，固定 `GOTOOLCHAIN=local`、`CGO_ENABLED=0`。不加载测试变体，不透传 `GOFLAGS`。Go SDK 按项目规则使用 vendor 或已有依赖。单模块使用临时模块文件并设置 `GOWORK=off`，工作区使用显式的临时 `go.work` 和校验和副本。工作区的 vendor 需要本机允许创建临时目录符号链接。Go 仍会使用本机编译缓存。
 - 参数、局部变量和类型分别入图。指针和泛型实例按 Go 类型身份复用。只从传参、赋值、返回和转换等实际用法验证接口实现，不枚举所有类型组合。见[类型语义和限制](../proposals/go-analyzer/README.md)。
-- 独立项目分别启动进程，局部 ID 只在本次加载内有效。合并时同步改写父对象、关系两端、接收者和问题来源。某个独立项目失败时，其他项目可交付，失败项目有 `coverage: "none"`。同一工作区内缺依赖时尽量将 `partial` 定位到受影响的模块。工作区本身无效时，整个入口可能失败。所有入口均无结果时返回 `analysis_failed`。
-- 每个子进程最多运行 2 分钟，图的 JSON 上限为 64 MiB，错误流上限为 16 KiB。完整读取并校验后才向调用方写图。超大工作区尚需验证内存开销和传输方式。
+- 独立项目分别启动进程，局部 ID 只在本次加载内有效。合并时同步改写父对象、关系两端、接收者和问题来源。某个独立项目失败时，其他项目可交付，失败项目有 `coverage: "none"`。同一工作区内缺依赖时尽量将 `partial` 定位到受影响的模块。若外部包的声明依赖缺失，直接使用该外部包的模块会报告 `missing_context`，可确认的调用仍然保留。工作区本身无效时，整个入口可能失败。所有入口均无结果时返回 `analysis_failed`。
+
+## 大图交付和资源要求
+
+1. Go 分析器按导入依赖顺序处理包，将对象、关系、问题分别暂存到三个临时文件。完成后组成一份 v1 JSON。CLI 把分析器的 stdout 写到私有临时文件，stderr 仍限制为 16 KiB。
+2. 分析器正常退出后，CLI 分批校验每条记录的 Schema。按输入顺序登记引用，检查 ID、父链、重复关系、文件和 UTF-16 位置。允许引用稍后声明的对象。图的 JSON 已取消 64 MiB 限制。内存仍随对象数、关系数、源码行数和最大单条记录增长。
+3. 单项目直接转发校验通过的文件。多个项目分别校验，通过独立前缀改写所有 ID，分段暂存后再输出一张图。分析器超时按该入口失败处理。任一结果违反契约，整次构建返回 `invalid_graph`。中断或终止整个 CLI 时停止分析。输出开始前失败时 stdout 为空。重定向目标空间不足或管道在传输期间断开，调用方应丢弃已写出的字节。
+
+以 [Kubernetes 全工作区](../proposals/go-analyzer/kubernetes.md) 为例，单项目图约 556 MiB。分析器的分段文件和 CLI 接收的图会短暂共存，临时目录建议预留图大小两倍以上的空间，另计最终输出、工具链临时文件及缓存。多项目还要为已合并的记录预留空间。正常返回、校验失败或取消时会清理本次临时文件。强制杀死主进程或系统崩溃可能留下临时文件。
 
 ## 责任分工
 
@@ -60,7 +68,7 @@ codegraph build <projectRoot> [--config <file>] [--offline]
 }
 ```
 
-成功时，子进程以 0 退出，stdout 为一份满足 v1 Schema 的图，路径相对 `projectRoot`。协议主版本由分析器检查。失败时非零退出，stderr 输出 `BuildError`。主程序不直接透传未经验证的日志、绝对路径或环境变量。普通源码错误尽量记在图的 `issues`。单项目直接交付校验过的图，多项目先各自校验，再合并和校验整图。
+成功时，子进程以 0 退出，stdout 为一份满足 v1 Schema 的图，路径相对 `projectRoot`。协议主版本由分析器检查。失败时非零退出，stderr 输出 `BuildError`。主程序不直接透传未经验证的日志、绝对路径或环境变量。普通源码错误尽量记在图的 `issues`。单项目直接交付校验过的图，多项目在各自的 ID 范围内校验，合并时保持引用的一一对应。
 
 ## 缺少语言支持包时
 
@@ -74,4 +82,4 @@ codegraph build <projectRoot> [--config <file>] [--offline]
 
 ## 交付顺序
 
-[四文件对照测试](../examples/cross-file.md)已经走通 CLI 与独立 Go 子进程。接下来按[开发计划](development-plan.md)推进大型工作区的全量构图，完整的[兼容性与发布矩阵](../proposals/go-analyzer/distribution.md)需单独验证。
+[四文件对照测试](../examples/cross-file.md)已经走通 CLI 与独立 Go 子进程。大图已通过 Kubernetes 全工作区验证。接下来按[开发计划](development-plan.md)验证多分析器调度和[兼容性与发布矩阵](../proposals/go-analyzer/distribution.md)。

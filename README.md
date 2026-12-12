@@ -2,7 +2,7 @@
 
 CodeGraph 把一份固定的项目源码构建成一张静态代码图。图中保留参数和局部变量的声明、可确定的静态类型、已知的类型实现关系，以及每个调用点的绑定结果或未解析原因。
 
-**当前可运行版本**　统一 CLI 支持 Go 工作区、单模块和多个独立项目。同一 `go.work` 的成员共享类型信息，独立项目分别加载后交付一张图。已验证 [Kubernetes 的完整文件清单与 15 个样本调用](proposals/go-analyzer/kubernetes.md)。全量语义构图和公开发布仍在[开发计划](docs/development-plan.md)中。
+**当前可运行版本**　统一 CLI 支持 Go 工作区、单模块和多个独立项目。同一 `go.work` 的成员共享类型信息，独立项目分别加载后交付一张图。[Kubernetes v1.32.0 全工作区验证](proposals/go-analyzer/kubernetes.md)覆盖 8,017 个普通 Go 文件，输出 540,960 个对象和 2,600,087 条关系。抽查的 15 个调用点全部指向预期声明。后续集成和发布安排见[开发计划](docs/development-plan.md)。
 
 ## 快速开始
 
@@ -19,7 +19,7 @@ bin/codegraph build . --offline > graph.json
 bin/codegraph build ./demo --config ci.json --offline > demo-graph.json
 ```
 
-`ci.json` 相对 `./demo` 解析。省略时先找项目根下的 `codegraph.json`，未显式选择入口时自动发现 `go.work` 和 `go.mod`。成功时 stdout 是一张图，非零退出时 stderr 是一份错误 JSON。使用方先检查退出码，再检查成功结果中的 `issues`。配置示例、支持范围和下载策略见[统一入口](docs/cli.md)。
+`ci.json` 相对 `./demo` 解析。省略时先找项目根下的 `codegraph.json`，未显式选择入口时自动发现 `go.work` 和 `go.mod`。成功时 stdout 是一张图，非零退出时 stderr 是一份错误 JSON。大型项目可用 `--timeout 30m` 调整每个分析器进程的时限，默认 15 分钟。使用方先检查退出码，再检查成功结果中的 `issues`。配置示例、支持范围和下载策略见[统一入口](docs/cli.md)。
 
 ## 对外接口 · v1 草案
 

@@ -33,21 +33,8 @@ func Decode(name string, data []byte, dst any) error {
 		return fmt.Errorf("expected one JSON value")
 	}
 	path := name + ".schema.json"
-	f, err := files.Open(path)
+	compiler, err := newCompiler(path)
 	if err != nil {
-		return err
-	}
-	defer f.Close()
-	doc, err := js.UnmarshalJSON(f)
-	if err != nil {
-		return err
-	}
-	compiler := js.NewCompiler()
-	compiler.UseRegexpEngine(func(pattern string) (js.Regexp, error) {
-		// JSON Schema spells NUL as a Unicode escape; RE2 uses a hex escape.
-		return regexp.Compile(strings.ReplaceAll(pattern, `\u0000`, `\x00`))
-	})
-	if err = compiler.AddResource(path, doc); err != nil {
 		return err
 	}
 	validator, err := compiler.Compile(path)
@@ -58,6 +45,27 @@ func Decode(name string, data []byte, dst any) error {
 		return err
 	}
 	return json.Unmarshal(data, dst)
+}
+
+func newCompiler(path string) (*js.Compiler, error) {
+	f, err := files.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	doc, err := js.UnmarshalJSON(f)
+	if err != nil {
+		return nil, err
+	}
+	compiler := js.NewCompiler()
+	compiler.UseRegexpEngine(func(pattern string) (js.Regexp, error) {
+		// JSON Schema spells NUL as a Unicode escape; RE2 uses a hex escape.
+		return regexp.Compile(strings.ReplaceAll(pattern, `\u0000`, `\x00`))
+	})
+	if err = compiler.AddResource(path, doc); err != nil {
+		return nil, err
+	}
+	return compiler, nil
 }
 
 func readValue(d *json.Decoder, depth int) (any, error) {

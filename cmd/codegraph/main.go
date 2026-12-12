@@ -6,15 +6,19 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"syscall"
+	"time"
 
 	"github.com/XLCYun/CodeGraph/internal/contract"
 )
 
-const usage = "Usage: codegraph build <projectRoot> [--config <file>] [--offline]"
+const usage = "Usage: codegraph build <projectRoot> [--config <file>] [--offline] [--timeout <duration>]"
+const defaultTimeout = 15 * time.Minute
 
 type options struct {
 	root, config string
 	offline      bool
+	timeout      time.Duration
 }
 
 func parse(args []string) (options, *contract.Failure) {
@@ -25,24 +29,29 @@ func parse(args []string) (options, *contract.Failure) {
 	}
 	for i := 1; i < len(args); i++ {
 		arg := args[i]
+		flag, value, inline := strings.Cut(arg, "=")
 		switch {
 		case arg == "--offline":
 			o.offline = true
-		case arg == "--config" || strings.HasPrefix(arg, "--config="):
-			if o.config != "" {
-				return o, invalid
-			}
-			if arg == "--config" {
+		case flag == "--timeout" || flag == "--config":
+			if !inline {
 				i++
 				if i == len(args) || strings.HasPrefix(args[i], "--") {
 					return o, invalid
 				}
-				o.config = args[i]
-			} else {
-				o.config = strings.TrimPrefix(arg, "--config=")
+				value = args[i]
 			}
-			if strings.TrimSpace(o.config) == "" {
-				return o, invalid
+			if flag == "--config" {
+				if o.config != "" || strings.TrimSpace(value) == "" {
+					return o, invalid
+				}
+				o.config = value
+			} else {
+				t, err := time.ParseDuration(value)
+				if o.timeout != 0 || err != nil || t <= 0 {
+					return o, invalid
+				}
+				o.timeout = t
 			}
 		case strings.HasPrefix(arg, "-") || o.root != "" || strings.TrimSpace(arg) == "":
 			return o, invalid
@@ -52,6 +61,9 @@ func parse(args []string) (options, *contract.Failure) {
 	}
 	if o.root == "" {
 		return o, invalid
+	}
+	if o.timeout == 0 {
+		o.timeout = defaultTimeout
 	}
 	return o, nil
 }
@@ -70,13 +82,13 @@ func main() {
 		err.Exit()
 	}
 
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	data, err := build(ctx, requests, o.offline)
+	path, err := analyzer(ctx, requests[0].Project.Language, o.offline)
 	if err != nil {
 		err.Exit()
 	}
-	if _, e := os.Stdout.Write(append(data, '\n')); e != nil {
-		os.Exit(1)
+	if err := build(ctx, path, requests, o.timeout, os.Stdout); err != nil {
+		err.Exit()
 	}
 }

@@ -45,6 +45,18 @@ class CLITest(unittest.TestCase):
         result = self.call("build", status=2)
         self.assertEqual(result["code"], "invalid_request")
 
+    def test_timeout_and_cleanup(self):
+        expected = self.sample(fixed=True)
+        scratch = self.root / "scratch"
+        scratch.mkdir()
+        with patch.dict(os.environ, {k: str(scratch) for k in ("TMPDIR", "TEMP", "TMP")}):
+            for args in [("--timeout",), ("--timeout=0"), ("--timeout", "-1s"),
+                         ("--timeout=1"), ("--timeout=2s", "--timeout=3s")]:
+                self.assertEqual(self.call("build", ".", *args, status=2)["code"], "invalid_request")
+            self.assertEqual(self.call("build", ".", "--timeout=1ns", status=1)["code"], "analysis_failed")
+            self.assertGraph(self.call("build", ".", "--offline", "--timeout", "1m"), expected)
+            self.assertEqual(list(scratch.glob("codegraph-*")), [])
+
     def test_config_relative_to_project(self):
         app = self.root / "app"
         app.mkdir()
@@ -199,6 +211,21 @@ class CLITest(unittest.TestCase):
                                                     for i in graph["issues"]])
         self.assertIn("partial", [i.get("coverage") for i in graph["issues"]])
         self.assertFalse((self.root / "go.sum").exists())
+
+    def test_missing_transitive_dependency_preserves_known_calls(self):
+        app = self.make_module("app", "example.org/app",
+                               'package app\nimport "example.org/dep"\n'
+                               'func Run() { dep.Known(); dep.Lookup().Write() }\n')
+        self.make_module("lib", "example.org/dep",
+                         'package dep\nimport "example.invalid/missing"\n'
+                         'func Lookup() missing.X { return missing.X{} }\nfunc Known() {}\n')
+        with (app / "go.mod").open("a") as mod:
+            mod.write("require example.org/dep v0.0.0\nreplace example.org/dep => ../lib\n")
+        graph = self.call("build", "app", "--offline")
+        self.assertCountEqual([graph["objects"][r["targetId"]]["name"] for r in graph["relations"]
+                               if r["kind"] == "call"], ["Known", "Lookup"])
+        self.assertEqual([(i["reason"], i["coverage"]) for i in graph["issues"] if "project" in i],
+                         [("missing_context", "partial")])
 
     def test_sdk_is_not_downloaded(self):
         self.module("package demo\nfunc Run() {}\n")

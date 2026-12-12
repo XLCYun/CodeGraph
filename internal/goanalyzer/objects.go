@@ -25,19 +25,24 @@ type graph struct {
 	typeErrors     map[token.Pos]bool
 	initializers   map[string]string
 	constructed    typeutil.Map
+	sourcePackages map[*types.Package]bool
+	nextID         int
 }
 
 func newGraph() *graph {
 	return &graph{
-		Graph: contract.Graph{Objects: map[string]*contract.Object{}, Relations: []contract.Relation{}, Issues: []contract.Issue{}},
-		ids:   map[types.Object]string{}, packages: map[*types.Package]string{},
-		facts: map[[3]string]bool{}, reported: map[string]bool{},
+		Graph:          contract.Graph{Objects: map[string]*contract.Object{}, Relations: []contract.Relation{}, Issues: []contract.Issue{}},
+		ids:            map[types.Object]string{},
+		packages:       map[*types.Package]string{},
+		sourcePackages: map[*types.Package]bool{},
+		facts:          map[[3]string]bool{}, reported: map[string]bool{},
 		missingContext: map[*types.Package]bool{}, typeErrors: map[token.Pos]bool{}, initializers: map[string]string{},
 	}
 }
 
 func (g *graph) add(category, kind, name, parent, origin string) string {
-	id := strconv.Itoa(len(g.Objects) + 1)
+	g.nextID++
+	id := strconv.Itoa(g.nextID)
 	o := &contract.Object{Language: "go", Category: category, Kind: kind, ParentID: parent,
 		Origin: origin, Declarations: []contract.Location{}}
 	if name != "" {
@@ -73,6 +78,7 @@ func (g *graph) source(root string, pkg *packages.Package, tree *ast.File) (*sou
 	if id == "" {
 		id = g.add("container", "package", pkg.Name, "", "")
 		g.packages[pkg.Types] = id
+		g.sourcePackages[pkg.Types] = true
 	}
 	f := &source{graph: g, currentPackage: pkg.Types, info: pkg.TypesInfo, tree: tree, file: file, path: path, pkg: id, data: data,
 		owners: map[ast.Node]string{}, skip: map[*ast.Ident]bool{}}
@@ -269,10 +275,8 @@ func (g *graph) target(obj types.Object) string {
 	if id := g.ids[obj]; id != "" {
 		return id
 	}
-	if obj.Pkg() != nil {
-		if id := g.packages[obj.Pkg()]; id != "" && g.Objects[id].Origin != "external" {
-			return ""
-		}
+	if g.sourcePackages[obj.Pkg()] {
+		return ""
 	}
 	cat, kind := "", ""
 	switch v := obj.(type) {

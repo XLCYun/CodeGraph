@@ -97,18 +97,18 @@ workspace/                  ← projectRoot
 | 步骤 | 使用的包 | 实施方法 |
 | --- | --- | --- |
 | 识别入口 | [`golang.org/x/mod/modfile`](https://pkg.go.dev/golang.org/x/mod/modfile) | `ParseWork` 读取 `use`，`Parse` 读取模块声明。自动发现优先展开工作区，成员去重，再处理独立模块。跳过 `.git`、`vendor` 和缓存。显式入口优先，配置冲突报错。 |
-| 确定文件与依赖 | [`golang.org/x/tools/go/packages`](https://pkg.go.dev/golang.org/x/tools/go/packages#Load) | 设置 `Dir`、受控 `Env`、`BuildFlags`、`Tests` 和 `Mode: packages.LoadSyntax \| packages.NeedModule`。工作区显式设置 `GOWORK`，展开每个成员的包模式。独立模块用 `GOWORK=off`。让 Go 解析依赖及构建标签。 |
-| 遍历 AST | [`go/ast`](https://pkg.go.dev/go/ast)、[`go/token`](https://pkg.go.dev/go/token) | 从 `Package.Syntax` 遍历节点，按 `Fset` 找原文件。第一遍登记声明、所属对象和范围，第二遍识别 `CallExpr`、`SelectorExpr`、赋值和读写位置。正常路径复用加载器的树。 |
-| 确认静态绑定 | [`go/types`](https://pkg.go.dev/go/types#Info) | 在同一批节点上查 `Package.TypesInfo`。`Defs / Uses` 确定符号，`Selections` 解析字段和方法，`Types / Instances` 区分转换和泛型，`Implicits` 补充隐式声明。 |
-| 输出图 | Go 适配器 + 公共核心 | 适配器交付对象、关系和问题。核心统一转换局部 ID，重映射归属、两端、接收者和问题来源，校验图内 ID、范围与重复关系。 |
+| 确定文件与依赖 | [`golang.org/x/tools/go/packages`](https://pkg.go.dev/golang.org/x/tools/go/packages#Load) | 一次读取包名、文件、`CompiledGoFiles`、导入、依赖、模块和目标平台的类型大小。工作区显式设置 `GOWORK`，展开每个成员的包模式。独立模块用 `GOWORK=off`。 |
+| 解析入选源码 | [`go/parser`](https://pkg.go.dev/go/parser#ParseFile)、[`go/ast`](https://pkg.go.dev/go/ast)、[`go/token`](https://pkg.go.dev/go/token) | 按依赖顺序逐包执行 `parser.ParseFile`，使用共享的 `token.FileSet`，保留有语法错误时可恢复的声明。跳过解析器自己的对象解析，统一使用类型检查器的身份。 |
+| 确认静态绑定 | [`go/types`](https://pkg.go.dev/go/types#Info) | `types.Config` 使用包所在模块的语言版本、目标架构的类型大小及 SDK 解析好的导入表。每个导入方复用同一个 `*types.Package`。项目包检查函数体，外部依赖只检查声明。 |
+| 输出图 | Go 适配器 + 公共核心 | 项目包完成绑定后将三类记录分别写入临时文件，释放用完的语法树和 `TypesInfo`。CLI 分批校验并在多项目合并时重映射所有 ID。 |
 
-只有加载器无法提供可用语法树、且已知文件确属当前构建时，才用 [`go/parser.ParseFile`](https://pkg.go.dev/go/parser#ParseFile) 恢复可信声明。不能把新树的节点拿去查旧树的 `TypesInfo`。单独解析成功也不能证明跨包绑定。
+[加载流程](../../internal/goanalyzer/load.go)使用 [逐包类型检查](../../internal/goanalyzer/check.go)，不需要同时持有整个工作区的 AST 和图。保留跨包共享的类型、符号和对象 ID。导入关系只取自该包的 `Imports` 表。无法证明的调用仍需记录缺口。
 
 例如 `app` 与 `storage` 要分别传入 `./app/...` 和 `./storage/...`。仅跑工作区根的 `./...` 会遗漏嵌套模块。依赖提供类型信息，入图范围外的已确认对象按需登记为 `external`。不同加载批次的 `types.Object` 和 `types.Type` 不可混用，不能按名称或路径拼接类型身份。
 
 ### 从符号到对象
 
-第一遍登记所有项目包和声明，第二遍再连边。两遍共享同一批 `go/ast` 语法树和 [`go/types.Info`](https://pkg.go.dev/go/types#Info)。语法树给出所属函数和表达式形态，`Defs`、`Uses`、`Implicits`、`Selections` 和类型信息决定声明及引用的身份。
+在单个项目包内，先登记所有文件中的类型和其他声明，再提取各文件中的关系。两遍共享同一批 `go/ast` 语法树和 [`go/types.Info`](https://pkg.go.dev/go/types#Info)。语法树给出所属函数和表达式形态，`Defs`、`Uses`、`Implicits`、`Selections` 和类型信息决定声明及引用的身份。
 
 | `category` | 建议的 Go `kind` | 归属与身份 |
 | --- | --- | --- |
@@ -220,7 +220,7 @@ Check     ── call (s) ─────────→ Store.Save
 
 按[版本兼容策略](distribution.md)选择本地 Go SDK。默认只用本地已有工具链、依赖缓存或项目选用的 vendor。固定 [`GOTOOLCHAIN=local`](https://go.dev/doc/toolchain#select)，禁用外部包加载驱动和任意构建参数，限制网络访问，避免执行项目脚本、生成器和完整构建。遇到需要 cgo 的配置，先报告受影响范围，不能静默切换到另一份源码集合。
 
-加载器可能调用 [`go list`](https://pkg.go.dev/cmd/go#hdr-List_packages_or_modules) 获取导出数据，需要临时缓存。单用 [`-mod=readonly`](https://go.dev/ref/mod#build-commands) 会忽略 vendor，也无法保证工作区文件完全不变。建议在只读源码和独立可写缓存下验证加载行为，检查 `go.mod`、`go.sum`、`go.work`、`go.work.sum` 无新增或改写。无法满足限制时报告缺口。
+加载器调用 [`go list`](https://pkg.go.dev/cmd/go#hdr-List_packages_or_modules) 获取入选文件和依赖信息。单用 [`-mod=readonly`](https://go.dev/ref/mod#build-commands) 会忽略 vendor，也无法保证工作区文件完全不变。建议在只读源码和独立可写缓存下验证加载行为，检查 `go.mod`、`go.sum`、`go.work`、`go.work.sum` 无新增或改写。无法满足限制时报告缺口。
 
 同时检查加载错误、各包的 `Errors` 和具体绑定信息。单处类型错误可能只影响一个引用点。
 

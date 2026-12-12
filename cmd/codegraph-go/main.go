@@ -21,11 +21,22 @@ func main() {
 		!filepath.IsLocal(req.Project.Root) || req.Project.Language != "go" || (req.Project.ProjectFile != "go.mod" && req.Project.ProjectFile != "go.work") {
 		contract.Fail("invalid_request", "Go 分析器需要协议 v1 的项目请求。").Exit()
 	}
-	g, err := goanalyzer.Build(context.Background(), req)
-	if err != nil {
+	if err := run(req); err != nil {
 		err.Exit()
 	}
-	if json.NewEncoder(os.Stdout).Encode(g) != nil {
-		os.Exit(1)
+}
+
+func run(req contract.Request) *contract.Failure {
+	spool, err := contract.NewSpool()
+	if err != nil {
+		return contract.Fail("analysis_failed", "无法创建图的临时文件。")
 	}
+	defer spool.Close()
+	if failure := goanalyzer.Stream(context.Background(), req, spool.Add); failure != nil {
+		return failure
+	}
+	if err := spool.Write(os.Stdout); err != nil {
+		return contract.Fail("analysis_failed", "无法交付分析结果。")
+	}
+	return nil
 }

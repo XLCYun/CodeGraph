@@ -14,7 +14,7 @@
 
 ### 用户提供项目环境
 
-用户或 CI 提供项目实际使用的 Go SDK、源码和依赖。构图时，[`go/packages` 的默认加载器](https://github.com/golang/tools/blob/v0.54.0/go/packages/golist.go) 调用该 SDK 的 `go list`，获得入选文件、包依赖和导出信息。标准库也来自这套 SDK。用户无需安装编译 CodeGraph 时用的那一版 Go。
+用户或 CI 提供项目实际使用的 Go SDK、源码和依赖。构图时，[`go/packages` 的默认加载器](https://github.com/golang/tools/blob/v0.54.0/go/packages/golist.go) 调用该 SDK 的 `go list`，获得入选文件、包依赖和模块信息。标准库源码也来自这套 SDK。开发版由分析器逐包检查声明，复用同一次加载中的类型身份。用户无需安装编译 CodeGraph 时用的那一版 Go。
 
 根据 [Go 工具链规则](https://go.dev/doc/toolchain)，对 Go 1.21 起的工具链，`go` 指令规定最低要求，`toolchain` 是建议版本。工作区的 `go` 版本要满足所有成员的要求。文件上的 `//go:build go1.N` 还可能改变该文件的语言版本和是否入选。
 
@@ -24,7 +24,7 @@
 
 **同一份分析器可按多种语言版本检查源码。** 例如用 Go 1.23.8 编译一个小程序，清空运行时的 `PATH`，用 `go/parser` 解析一次含有 `for i := range 3 { _ = i }` 的函数。对同一棵 AST，[`types.Config.GoVersion`](https://pkg.go.dev/go/types#Config) 设为 `go1.21` 时，类型检查报告需要 Go 1.22。设为 `go1.22` 和 `go1.23` 时均通过。对整数使用 `range` 是 [Go 1.22 新增的语言特性](https://go.dev/doc/go1.22)。实际项目由加载器传入模块信息，按 `TypesInfo.FileVersions` 核对各文件适用的规则。
 
-这个实验没有加载外部依赖。旧源码通过检查后，仍需另测分析器与旧 SDK 的协作，包括 `go list` 参数、输出字段和导出数据格式。[Go 1 的兼容性承诺](https://go.dev/doc/go1compat) 主要针对源码。[gopls](https://go.dev/gopls/) 也分别说明可分析的源码版本和运行时支持的 Go 命令版本。CodeGraph 的兼容范围以自己的测试结果为准。
+这个实验没有加载外部依赖。旧源码通过检查后，仍需另测分析器与旧 SDK 的协作，包括 `go list` 参数、输出字段、标准库源码和平台文件选择。[Go 1 的兼容性承诺](https://go.dev/doc/go1compat) 主要针对源码。[gopls](https://go.dev/gopls/) 也分别说明可分析的源码版本和运行时支持的 Go 命令版本。CodeGraph 的兼容范围以自己的测试结果为准。
 
 ### 构图时如何选择和校验
 
