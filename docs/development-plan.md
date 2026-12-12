@@ -1,6 +1,6 @@
 # 从 Go 样例到首个可分发的分析器
 
-**已完成 Go 跨包绑定、多入口构图和 Kubernetes 全工作区回归。** [统一 CLI](cli.md) 先解析目录和配置，定位经过校验的支持包，再启动 Go 分析进程。两份四文件样例已通过逐条比对。独立进程和支持包校验提前到第一阶段，便于后续每种语言从同一个入口验收。
+**Go 预发布版已完成跨包绑定、多入口构图、Kubernetes 回归和六个平台的原生安装验证。** [统一 CLI](cli.md) 先解析目录和配置，定位经过校验的支持包，再启动 Go 分析进程。两份四文件样例已通过逐条比对。独立进程和支持包校验提前到第一阶段，便于后续每种语言从同一个入口验收。
 
 ## 当前进度
 
@@ -8,10 +8,10 @@
 | --- | --- | --- |
 | [v1 契约](contract.md)和[子进程](../cmd/codegraph/process_test.go) | 成功与失败分流、协议主版本、损坏输出、引用端点、父链、UTF-16 范围和独立项目 ID 重映射、大图分批校验、超时与临时文件清理 | 多语言调度 |
 | [Go 构图](../tests/test_cli.py) | 四文件对照、指针与泛型类型、嵌入方法、跨模块绑定、多个 Git 根、vendor、平台选择、部分失败 | 更多复合类型、显式标签、测试变体和 cgo |
-| [安装器](../internal/pack/pack_test.go) | 开发构建、锁定摘要、模拟下载、离线复用、篡改与非法归档 | 真实 GitHub Release、各主机和 SDK 组合、回滚 |
+| [安装器](../internal/pack/pack_test.go) | [公开预发布版](https://github.com/XLCYun/CodeGraph/releases/tag/analyzer-go-v0.1.0-rc.1)的六种主机下载、校验、跨文件构图、离线复用和篡改拒绝 | 更多主机与 SDK 组合、两个新协议版本间的回滚 |
 | [Kubernetes 基准](../proposals/go-analyzer/kubernetes.md) | 8,017 个路径与清单一致，样本图和全量图的 15 个调用目标全部匹配。已记录全流程耗时、图大小和内存采样 | 其他版本和构建条件下的覆盖率 |
 
-复现命令见[项目首页](../README.md)。开发版基线为 macOS ARM64、Go 1.23.8、`x/tools v0.26.0` 和 `x/mod v0.21.0`。发布前需另测[候选版本组合](../proposals/go-analyzer/distribution.md)。
+复现命令见[项目首页](../README.md)。开发版基线为 macOS ARM64、Go 1.23.8、`x/tools v0.26.0` 和 `x/mod v0.21.0`。预发布版由 Go 1.27.5 构建，详见[实测版本组合](../proposals/go-analyzer/distribution.md)。
 
 ## 第一阶段如何验收
 
@@ -37,7 +37,7 @@
 | 3 · 工作区与部分失败（已完成） | `go.work`、独立 `go.mod`、多个 Git 根、构建条件、vendor 和缺依赖 | 同一工作区内跨模块调用能回到声明。独立加载不按路径合并。模块失败保留其他模块的图。所有模块因错误均无可信结果时返回 `analysis_failed` |
 | 4 · 真实项目（已完成） | 先跑 Kubernetes 局部绑定，再跑全工作区 | 样本和全量图的 15 个调用目标全对。固定环境下将源码集合与 8,017 个文件的基线逐项比较，记录全量构图耗时、峰值内存和图大小 |
 | 5 · 支持包集成（部分完成） | 已完成大图传输，下一步验证多个分析器的选择、隔离与调度 | 多个局部图可安全重映射 ID，分析进程可单独取消，超大结果按已验证的内存预算交付 |
-| 6 · 发布 | 项目 SDK 兼容性、主机平台、GitHub Releases 与离线安装 | 在通过验证的平台上用真实制品完成下载、校验、断网构图和回滚。按实测组合发布支持列表 |
+| 6 · 发布（RC1 已完成） | 项目 SDK 兼容性、主机平台、GitHub Releases 与离线安装 | 已在 macOS ARM64 验证 10 套 SDK，6 种主机通过[真实安装检查](https://github.com/XLCYun/CodeGraph/actions/runs/48995698486)。下一版本需验证回滚 |
 
 从阶段 1 起，每次验证记录实际 SDK 与分析器依赖版本，检查没有改写项目文件或下载项目依赖。阶段 3 引入多项目时就测试 ID 冲突和错误隔离。阶段 4 的文件清单通过加载器测试取得，公共图无需为统计文件增加节点。
 
@@ -50,4 +50,4 @@
 | 阶段 3（已完成） | 写清入口冲突、模块缺依赖和完整失败的预期输出。先用 v1 表达工作区，确需显式覆盖平台、标签、测试或 cgo 时再评审 v2 | [入口与工作区](cli.md)和[候选配置](../proposals/go-analyzer/configuration-v2.schema.json) |
 | 阶段 4（已完成） | 保留文件差集、15 处绑定结果、全量构图耗时、图大小与内存采样 | [Kubernetes 基准](../proposals/go-analyzer/kubernetes.md) |
 | 多分析器集成前 | 保留现有的局部 ID 范围和大图传输方式，补充多语言协议兼容和调度规则 | [子进程协议](cli.md)和[分发方案](../proposals/go-analyzer/distribution.md) |
-| 发布前 | 用实际通过的 SDK 和主机组合替换候选矩阵，补充清单、下载与离线安装示例 | [分发方案](../proposals/go-analyzer/distribution.md) |
+| RC1 发布（已完成） | 记录实测 SDK 与主机组合、清单、下载与离线安装示例 | [分发方案](../proposals/go-analyzer/distribution.md) |

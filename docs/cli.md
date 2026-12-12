@@ -82,4 +82,4 @@ codegraph build <projectRoot> [--config <file>] [--offline] [--timeout <duration
 
 ## 交付顺序
 
-[四文件对照测试](../examples/cross-file.md)已经走通 CLI 与独立 Go 子进程。大图已通过 Kubernetes 全工作区验证。接下来按[开发计划](development-plan.md)验证多分析器调度和[兼容性与发布矩阵](../proposals/go-analyzer/distribution.md)。
+[四文件对照测试](../examples/cross-file.md)已经走通 CLI 与独立 Go 子进程。大图已通过 Kubernetes 全工作区验证。[Go 预发布版](../proposals/go-analyzer/distribution.md)已在六种主机上验证安装。接下来按[开发计划](development-plan.md)验证多分析器调度和新协议版本间的回滚。

@@ -142,3 +142,17 @@ GOOS=linux GOARCH=amd64 CGO_ENABLED=0 GOMAXPROCS=4 GOMEMLIMIT=1600MiB \
 ```
 
 [独立复核脚本](../../tools/verify_kubernetes.py)分段读取 CLI 交付的文件，只保留清单、计数和待检查的声明。它核对文件路径摘要、15 个调用点、接口实现正反例和缺口原因。文件清单与路径摘要判断覆盖范围，抽查结果只代表这些调用点。动态函数值仍然没有唯一的静态目标，不能由这些检查推算全部调用的准确率。
+
+## 6. Go 预发布版和持续回归
+
+2026-12-13 用 [Go RC1](https://github.com/XLCYun/CodeGraph/releases/tag/analyzer-go-v0.1.0-rc.1) 的分析器复核同一快照。前端由 Go 1.27.5、`x/tools v0.54.0` 和 `x/mod v0.44.0` 构建，项目 SDK 独立选择。
+
+| 项目 SDK | 文件清单 | 选定包的语义检查 | 全工作区图 |
+| --- | --- | --- | --- |
+| 1.23.8 | 8,017 个路径与基线一致 | 15 个调用点和接口实现正反例通过 | 与第 5 节文件逐字节一致 |
+| 1.26.12 | 相同 | 通过 | 本轮未运行 |
+| 1.27.5 | 相同 | 通过 | 本轮未运行 |
+
+macOS ARM64 主机运行 RC1 的 CLI，目标 Linux/amd64，关闭 cgo 和测试变体，使用现成缓存。`/usr/bin/time -l` 记录全量构图耗时 37.83 秒，最大常驻内存 789,397,504 字节。该内存指标与第 5 节的进程组采样口径不同。
+
+[GitHub Actions 工作流](../../.github/workflows/go-kubernetes.yml)在 Linux 上校验源码归档 SHA-256，用同一份前端测试程序依次切换三套项目 SDK，[首次运行全部通过](https://github.com/XLCYun/CodeGraph/actions/runs/48995868426)。工作流对相关文件的推送和发往 `codex/rebuild` 或 `main` 的相关 PR 执行清单与选定包检查。全量复核沿用第 5 节命令，使用 RC1 时将 CLI 路径改为对应平台的预发布程序。仓库只保存验证脚本、固定检查点和基线。

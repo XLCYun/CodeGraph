@@ -8,7 +8,7 @@
 
 执行 `go run ./tools/build`，得到同版本的 CLI、Go 分析器和单文件压缩包。主程序已锁定这次构建的平台、版本、压缩包摘要和可执行程序摘要。它可以验证相邻程序、读取缓存、按需下载和离线复用。[安装器测试](../../internal/pack/pack_test.go)覆盖拒绝篡改的制品和缓存。详细顺序和上限见[统一入口](../../docs/cli.md)。
 
-实际运行时只使用 PATH 选定的 SDK，`environment.goRoot` 可要求它与指定路径一致。当前分析器工程的依赖见 [go.mod](../../go.mod)。下文的多 SDK 选择和发布清单仍是后续方案。
+实际运行时只使用 PATH 选定的 SDK，`environment.goRoot` 可要求它与指定路径一致。当前开发构建的依赖见 [go.mod](../../go.mod)，预发布构建另见 [tools/release.mod](../../tools/release.mod)。同一次命令使用 PATH 中的一套 SDK。多个 SDK 自动选择仍是后续方案。
 
 ## 1. 谁提供哪一部分 Go 环境
 
@@ -26,7 +26,7 @@
 
 这个实验没有加载外部依赖。旧源码通过检查后，仍需另测分析器与旧 SDK 的协作，包括 `go list` 参数、输出字段、标准库源码和平台文件选择。[Go 1 的兼容性承诺](https://go.dev/doc/go1compat) 主要针对源码。[gopls](https://go.dev/gopls/) 也分别说明可分析的源码版本和运行时支持的 Go 命令版本。CodeGraph 的兼容范围以自己的测试结果为准。
 
-### 构图时如何选择和校验
+### 多 SDK 自动选择方案（待评审）
 
 1. 先检查显式 `environment.goRoot`，否则优先找与项目建议匹配的已安装 SDK，再考虑受信任的本地默认工具链。用选中的可执行文件读取 `go version` 和 `go env`。显式无效、低于硬性要求或与分析器不兼容时，报告 `missing_context`。建议版本缺失时可用满足要求且已验证的 SDK，记录实际选择和差异。
 2. 固定 `GOTOOLCHAIN=local`，确认加载器与子进程调用同一个 SDK。禁止隐式切换和下载。用受控环境、独立构建缓存和只读源码执行，禁用外部 driver，不透传任意 `GOFLAGS`。分析器只执行安装端信任的工具。仓库给出的路径只用来选择已有受信 SDK。
@@ -49,7 +49,7 @@
 
 ## 2. 分发哪些包
 
-建议在 `XLCYun/CodeGraph` 的 GitHub Releases 中按分析器分别打标签。第一批只发布 Go，后续按已有九门语言的分析器分组扩展。
+`XLCYun/CodeGraph` 的 GitHub Releases 按分析器分别打标签。第一批只发布 Go，后续按已有九门语言的分析器分组扩展。
 
 | 支持包 ID | 语言 | 发布计划 |
 | --- | --- | --- |
@@ -58,19 +58,21 @@
 | `clang` | C、C++ | 共用 Clang，按编译单元选择语言模式 |
 | `java`、`python`、`rust`、`csharp` | 各自对应一门语言 | 各自发布，按工具链测试后声明平台与版本 |
 
-一个支持包包含适配器程序、运行它所需且允许再分发的依赖、许可证和版本信息。Go 包只需提供编译好的程序及元数据。目标项目的 SDK、依赖、生成源码由使用方准备。CLI 已按需启动本地子进程，通过标准输入输出交换版本化请求和结果，不开放网络端口。
+每个 Go 压缩包只含一个编译好的程序。版本清单和第三方许可作为独立附件发布。目标项目的 SDK、依赖、生成源码由使用方准备。CLI 已按需启动本地子进程，通过标准输入输出交换版本化请求和结果，不开放网络端口。
 
-**包按运行主机选，源码按目标平台选。** 在 Apple Silicon Mac 上分析 Linux/amd64 项目，下载 `darwin_arm64`，项目选项为 `goos=linux`、`goarch=amd64`。下表是本次打包目标。CLI 的文件名去掉分析器包名中的 `-go`。
+**包按运行主机选，源码按目标平台选。** 在 Apple Silicon Mac 上分析 Linux/amd64 项目，下载 `darwin_arm64`，构图命令设置环境变量 `GOOS=linux GOARCH=amd64`。下表是本次打包目标。CLI 的文件名去掉分析器包名中的 `-go`。
 
-| 主机 | CPU | 候选压缩包 |
+| 主机 | CPU | 分析器压缩包 |
 | --- | --- | --- |
 | macOS | amd64、arm64 | `codegraph-go_0.1.0-rc.1_darwin_{amd64,arm64}.tar.gz` |
 | Linux | amd64、arm64 | `codegraph-go_0.1.0-rc.1_linux_{amd64,arm64}.tar.gz` |
 | Windows | amd64、arm64 | `codegraph-go_0.1.0-rc.1_windows_{amd64,arm64}.zip` |
 
+2026-12-13，[六个平台的原生安装验证](https://github.com/XLCYun/CodeGraph/actions/runs/48995698486)全部通过。每台主机运行对应的公开 CLI 和 Go 1.26.12，验证空缓存、自动下载、跨文件调用、离线复用和缓存篡改拒绝。完整的 10 套 SDK 矩阵仅在 macOS ARM64 上运行。
+
 ## 3. GitHub 下载、校验与离线使用
 
-从 [GitHub Releases](https://github.com/XLCYun/CodeGraph/releases/tag/analyzer-go-v0.1.0-rc.1) 获取 CLI。以 macOS ARM64 为例，在空目录执行以下命令。校验所需的 SHA-256 来自项目中独立保存的同版本 `SHA256SUMS`。
+从 [GitHub Releases](https://github.com/XLCYun/CodeGraph/releases/tag/analyzer-go-v0.1.0-rc.1) 获取 CLI。以 macOS ARM64 为例，在空目录执行以下命令。校验所需的 SHA-256 来自项目中独立保存的同版本 [SHA256SUMS](../../releases/analyzer-go-v0.1.0-rc.1/SHA256SUMS)。
 
 ```sh
 set -eu
