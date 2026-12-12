@@ -75,16 +75,16 @@ func (f *source) implements(actual, want types.Type) {
 	var matches []match
 	// Flattening loses duplicate embedded declarations and may omit
 	// unavailable requirements. Check every origin before committing edges.
-	complete := walkRequirements(iface, func(m *types.Func) bool {
+	status := f.checkRequirements(iface, func(m *types.Func) bool {
 		sel := methods.Lookup(m.Pkg(), m.Name())
-		if sel == nil || f.conflicts[origin(sel.Obj())] || f.conflicts[m.Origin()] ||
+		if sel == nil || !f.checkSelection(sel).valid() || f.conflicts[m.Origin()] ||
 			!types.Identical(sel.Obj().Type(), m.Type()) || !resolved(m.Type()) || !resolved(sel.Obj().Type()) {
 			return false
 		}
 		matches = append(matches, match{sel.Obj(), m})
 		return true
 	})
-	if !complete {
+	if !status.valid() {
 		if f.selection != nil {
 			f.missingContext[f.currentPackage] = true
 		}
@@ -92,35 +92,54 @@ func (f *source) implements(actual, want types.Type) {
 	}
 	f.fact(f.typeID(v), f.typeID(t), "code.implements")
 	for _, pair := range matches {
+		// An embedded interface can promote the requirement itself.
+		if origin(pair.method) == origin(pair.requirement) {
+			continue
+		}
 		f.fact(f.target(pair.method), f.target(pair.requirement), "code.implements")
 	}
 }
 
-// Visit the original declarations, including different interfaces that
-// require the same method. go/types may keep only one after a conflict.
-func walkRequirements(iface *types.Interface, visit func(*types.Func) bool) bool {
+type bindingStatus struct {
+	conflict   bool
+	incomplete bool
+}
+
+func (s bindingStatus) valid() bool {
+	return !s.conflict && !s.incomplete
+}
+
+// Visit original declarations, including requirements lost to flattening.
+// Missing context and conflicts may coexist, independent of source order.
+func (g *graph) checkRequirements(iface *types.Interface, visit func(*types.Func) bool) bindingStatus {
+	var status bindingStatus
 	visited := map[*types.Interface]bool{}
-	var walk func(*types.Interface) bool
-	walk = func(part *types.Interface) bool {
+	var walk func(*types.Interface)
+	walk = func(part *types.Interface) {
 		if visited[part] {
-			return true
+			return
 		}
 		visited[part] = true
 		for i := 0; i < part.NumExplicitMethods(); i++ {
 			if !visit(part.ExplicitMethod(i)) {
-				return false
+				status.conflict = true
 			}
 		}
 		for i := 0; i < part.NumEmbeddeds(); i++ {
 			elem := part.EmbeddedType(i)
-			nested, ok := elem.Underlying().(*types.Interface)
-			if !ok || !resolved(elem) || !walk(nested) {
-				return false
+			if named, ok := types.Unalias(elem).(*types.Named); ok && g.conflicts[named.Obj()] {
+				status.conflict = true
+			}
+			if !validType(elem, true) {
+				status.incomplete = true
+			}
+			if nested, ok := elem.Underlying().(*types.Interface); ok {
+				walk(nested)
 			}
 		}
-		return true
 	}
-	return walk(iface)
+	walk(iface)
+	return status
 }
 
 // Follow type components, stopping at a named type's nominal identity.

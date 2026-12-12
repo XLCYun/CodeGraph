@@ -25,6 +25,8 @@ type graph struct {
 	missingContext map[*types.Package]bool
 	typeErrors     map[token.Pos]bool
 	conflicts      map[types.Object]bool
+	fieldConflicts map[member]bool
+	uncertainTypes map[types.Object]bool
 	initializers   map[string]string
 	constructed    typeutil.Map
 	sourcePackages map[*types.Package]bool
@@ -36,6 +38,8 @@ func newGraph() *graph {
 		Graph:          contract.Graph{Objects: map[string]*contract.Object{}, Relations: []contract.Relation{}, Issues: []contract.Issue{}},
 		ids:            map[types.Object]string{},
 		conflicts:      map[types.Object]bool{},
+		fieldConflicts: map[member]bool{},
+		uncertainTypes: map[types.Object]bool{},
 		packages:       map[*types.Package]string{},
 		sourcePackages: map[*types.Package]bool{},
 		facts:          map[[3]string]bool{}, reported: map[string]bool{},

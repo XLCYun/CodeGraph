@@ -170,7 +170,7 @@ func (f *source) bindings() {
 			if f.skip[x] {
 				return
 			}
-			if v := f.declaredValue(x); v != nil {
+			if v := f.declaredValue(x); v != nil && !f.uncertainTypes[v] {
 				f.fact(f.ids[v], f.typeID(v.Type()), "code.has_type")
 			}
 			obj := f.info.Uses[x]
@@ -214,6 +214,9 @@ func (f *source) checkContext(obj types.Object) {
 // Check the actual receiver, not the declaration selected during error
 // recovery. A conflicting embedding in M must not invalidate A.Save in A.
 func (f *source) selectorIssue(sel *ast.SelectorExpr) string {
+	if f.ambiguousExpr(f.info, sel.X) {
+		return "ambiguous"
+	}
 	if f.info.Uses[sel.Sel] == nil {
 		if pkg, ok := f.info.Uses[ident(sel.X)].(*types.PkgName); ok && (pkg.Imported() == nil || !pkg.Imported().Complete()) {
 			return "missing_context"
@@ -226,35 +229,17 @@ func (f *source) selectorIssue(sel *ast.SelectorExpr) string {
 		return ""
 	}
 	selection := f.info.Selections[sel]
-	if selection == nil || selection.Kind() == types.FieldVal {
+	if selection == nil {
 		return ""
 	}
-	recv := selection.Recv()
-	path := selection.Index()
-	for _, index := range path[:len(path)-1] {
-		if ptr, ok := recv.Underlying().(*types.Pointer); ok {
-			recv = ptr.Elem()
-		}
-		st, ok := recv.Underlying().(*types.Struct)
-		if !ok || index >= st.NumFields() {
-			return ""
-		}
-		recv = st.Field(index).Type()
+	status := f.checkSelection(selection)
+	if status.incomplete {
+		f.missingContext[f.currentPackage] = true
 	}
-	iface, ok := recv.Underlying().(*types.Interface)
-	if !ok || iface.NumEmbeddeds() == 0 {
-		return ""
+	if status.conflict {
+		return "ambiguous"
 	}
-	selected := selection.Obj()
-	reason := ""
-	walkRequirements(iface, func(m *types.Func) bool {
-		if m.Id() == selected.Id() && (f.conflicts[m.Origin()] || !types.Identical(m.Type(), selected.Type())) {
-			reason = "ambiguous"
-			return false
-		}
-		return true
-	})
-	return reason
+	return ""
 }
 
 // The ordinary identifier visit records the read half of +=, ++, etc.
@@ -262,6 +247,9 @@ func (f *source) write(owner string, expr ast.Expr, readAlso bool) {
 	name := ident(expr)
 	if name == nil {
 		return
+	}
+	if sel, ok := ast.Unparen(expr).(*ast.SelectorExpr); ok && f.selectorIssue(sel) != "" {
+		return // Leave the diagnostic to the selector visit.
 	}
 	if v, ok := f.info.Uses[name].(*types.Var); ok && !f.conflicts[v.Origin()] {
 		f.reference(owner, f.target(v), "code.writes", name)
@@ -318,7 +306,7 @@ func (f *source) matchValues(exprs []ast.Expr, fixed int, rest types.Type, targe
 	var tuple *types.Tuple
 	for _, expr := range exprs {
 		if multi, ok := f.info.TypeOf(expr).(*types.Tuple); ok {
-			if len(exprs) != 1 {
+			if len(exprs) != 1 || f.ambiguousExpr(f.info, expr) {
 				return
 			}
 			tuple = multi
@@ -329,6 +317,9 @@ func (f *source) matchValues(exprs []ast.Expr, fixed int, rest types.Type, targe
 		return
 	}
 	for i := 0; i < count; i++ {
+		if tuple == nil && f.ambiguousExpr(f.info, exprs[i]) {
+			continue
+		}
 		want := rest
 		if i < fixed {
 			want = target(i)
@@ -370,7 +361,7 @@ func (f *source) call(owner string, c *ast.CallExpr) {
 		return
 	}
 	if f.info.Types[c.Fun].IsType() {
-		if len(c.Args) == 1 {
+		if len(c.Args) == 1 && !f.ambiguousExpr(f.info, c.Args[0]) {
 			f.implements(f.info.TypeOf(c.Args[0]), f.info.TypeOf(c.Fun))
 		}
 		return // A type conversion has no call target.

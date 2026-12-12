@@ -101,6 +101,7 @@ func (g *graph) checkPackage(pkg *packages.Package, fset *token.FileSet, source 
 	if err != nil && pkg.Types != nil {
 		g.recordConflicts(pkg.Types, files, info)
 	}
+	g.checkInferences(files, info)
 	if focus != nil {
 		focus.index(pkg, files, info)
 		if source {

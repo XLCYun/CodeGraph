@@ -186,6 +186,77 @@ func (Other) Read() {}
                                    if i["reason"] == "ambiguous" and i["site"]["file"] == "run.go"],
                                   [("reference", 2), ("reference", 3), ("call", 4), ("reference", 5)])
 
+    def test_receiver_conflicts_invalidate_only_dependent_bindings(self):
+        self.module("""package demo
+func Run(d Disk, e Envelope, ok A, other Other) {
+    x.Foo()
+    Get().Foo()
+    _ = x.F
+    x.F = 4
+    d.Foo()
+    e.Foo()
+    var _ I = e
+    y := x
+    y.Foo()
+    _ = other.F
+    _ = ok.F
+    ok.Foo()
+}
+""")
+        (self.root / "a.go").write_text("""package demo
+type I interface{ Foo() }
+type A struct{ F int }
+func(A) Foo(){}
+type Other A
+func(Other) F(){}
+type Disk struct{ A }
+type Envelope struct{ Disk }
+var x A
+func Get() A { return A{} }
+""")
+        (self.root / "b.go").write_text("""package demo
+type B struct{ F string }
+func(B) Foo(){}
+type Disk struct{ B }
+var x B
+func Get() B { return B{} }
+""")
+        for scope in ((), ("--file", "run.go")):
+            g = self.call("build", ".", "--offline", *scope)
+            self.assertFalse([r for r in g["relations"] if r.get("semantic") == "code.implements"])
+            members = [r for r in g["relations"] if r.get("site", {}).get("file") == "run.go"
+                       and g["objects"][r["targetId"]]["name"] in ("Foo", "F")]
+            self.assertCountEqual([(r["kind"], r["site"]["start"][0]) for r in members],
+                                  [("reference", 12), ("call", 13)])
+            self.assertCountEqual([i["site"]["start"][0] for i in g["issues"]
+                                   if i.get("kind") == "call" and i["reason"] == "ambiguous"],
+                                  [2, 3, 3, 6, 7, 10])
+
+    def test_promoted_ambiguous_methods_cannot_prove_implementations(self):
+        self.module("package demo\ntype Wrapped struct{ M }\n"
+                    "func Run(w Wrapped) { w.Save(); var _ Target = w }\n")
+        for conflicting in ("type A interface{ Save() }; type A interface{ Save(int) }; type M interface{ A }",
+                            "type A interface{ Save() }; type B interface{ Save(int) }; type M interface{ A; B }"):
+            (self.root / "model.go").write_text(
+                "package demo\ntype Target interface{ Save() }\n" + conflicting + "\n")
+            for scope in ((), ("--file", "run.go")):
+                g = self.call("build", ".", "--offline", *scope)
+                self.assertFalse([r for r in g["relations"] if r["kind"] == "call"
+                                  or r.get("semantic") == "code.implements"])
+                self.assertIn(("call", "ambiguous"), [(i.get("kind"), i["reason"]) for i in g["issues"]])
+
+    def test_missing_embed_does_not_mask_a_conflict(self):
+        self.module("package demo\nfunc Run(m M, a A) { m.Save(); a.Save() }\n")
+        for embeds in ("Missing; A; B", "A; B; Missing"):
+            (self.root / "model.go").write_text(
+                "package demo\ntype A interface{ Save() }\ntype B interface{ Save(int) }\n"
+                "type M interface{ " + embeds + " }\n")
+            g = self.call("build", ".", "--offline", "--file", "run.go")
+            self.assertEqual([g["objects"][r["receiverId"]]["name"] for r in g["relations"]
+                              if r["kind"] == "call"], ["a"])
+            self.assertIn("ambiguous", [i["reason"] for i in g["issues"]])
+            self.assertIn("partial", [i.get("coverage") for i in g["issues"]])
+
     def test_incompatible_embedded_requirements_do_not_invalidate_the_original_interface(self):
         self.module("""package demo
 func Run(a A, m M) {
