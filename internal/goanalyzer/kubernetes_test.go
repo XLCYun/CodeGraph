@@ -51,6 +51,89 @@ func TestKubernetesFiles(t *testing.T) {
 
 func TestKubernetesBindings(t *testing.T) {
 	req := kubernetes(t)
+	g, failure := goanalyzer.Build(context.Background(), req,
+		"./staging/src/k8s.io/sample-controller/...",
+		"./staging/src/k8s.io/client-go/util/workqueue",
+		"./staging/src/k8s.io/client-go/listers/apps/v1",
+		"./staging/src/k8s.io/client-go/kubernetes/typed/apps/v1",
+		"./staging/src/k8s.io/client-go/kubernetes")
+	if failure != nil {
+		t.Fatal(failure)
+	}
+	graph, data := checkKubernetesGraph(t, req, g)
+	const foo = "staging/src/k8s.io/sample-controller/pkg/generated/listers/samplecontroller/v1alpha1/foo.go"
+	var value, iface, pointer string
+	for id, o := range graph.Objects {
+		if len(o.Declarations) == 0 || o.Declarations[0].File != foo || o.Name == nil {
+			continue
+		}
+		switch *o.Name {
+		case "fooLister":
+			value = id
+		case "FooLister":
+			iface = id
+		}
+	}
+	for _, r := range graph.Relations {
+		if r.Semantic == "go.element_type" && r.TargetID == value {
+			pointer = r.SourceID
+		}
+	}
+	var count int
+	for _, r := range graph.Relations {
+		if r.Semantic == "code.implements" && r.TargetID == iface {
+			if r.SourceID == value {
+				t.Error("value incorrectly implements FooLister")
+			}
+			if r.SourceID == pointer {
+				count++
+			}
+		}
+	}
+	if count != 1 {
+		t.Errorf("expected one *fooLister implementation, got %d", count)
+	}
+	if output := os.Getenv("CODEGRAPH_KUBERNETES_GRAPH"); output != "" && !t.Failed() {
+		if err := os.WriteFile(output, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestKubernetesSelectedFile(t *testing.T) {
+	req := kubernetes(t)
+	const file = "staging/src/k8s.io/sample-controller/controller.go"
+	req.Files = contract.FileList{file}
+	names, failure := goanalyzer.SourceFiles(context.Background(), req)
+	if failure != nil || len(names) != 1 || names[0] != file {
+		t.Fatalf("incorrect selection %v: %v", names, failure)
+	}
+	g, failure := goanalyzer.Build(context.Background(), req)
+	if failure != nil {
+		t.Fatal(failure)
+	}
+	graph, _ := checkKubernetesGraph(t, req, g)
+	for _, obj := range graph.Objects {
+		for _, d := range obj.Declarations {
+			if (d.File != file) != (obj.Extensions["code.declaration_only"] == true) {
+				t.Fatalf("unexpected declaration scope: %+v", obj)
+			}
+		}
+	}
+	for _, edge := range graph.Relations {
+		if edge.Site != nil && edge.Site.File != file {
+			t.Fatalf("unexpected reference outside selection: %+v", edge)
+		}
+	}
+	for _, issue := range graph.Issues {
+		if issue.Site != nil && issue.Site.File != file {
+			t.Fatalf("unexpected diagnostic outside selection: %+v", issue)
+		}
+	}
+}
+
+func checkKubernetesGraph(t *testing.T, req contract.Request, g *contract.Graph) (*contract.Graph, []byte) {
+	t.Helper()
 	raw, err := os.ReadFile("../../proposals/go-analyzer/kubernetes.calls.json")
 	if err != nil {
 		t.Fatal(err)
@@ -63,15 +146,6 @@ func TestKubernetesBindings(t *testing.T) {
 	}
 	if err = json.Unmarshal(raw, &expected); err != nil || len(expected.Calls) != 15 {
 		t.Fatal("invalid baseline", err)
-	}
-	g, failure := goanalyzer.Build(context.Background(), req,
-		"./staging/src/k8s.io/sample-controller/...",
-		"./staging/src/k8s.io/client-go/util/workqueue",
-		"./staging/src/k8s.io/client-go/listers/apps/v1",
-		"./staging/src/k8s.io/client-go/kubernetes/typed/apps/v1",
-		"./staging/src/k8s.io/client-go/kubernetes")
-	if failure != nil {
-		t.Fatal(failure)
 	}
 	data, err := json.Marshal(g)
 	if err != nil {
@@ -114,41 +188,5 @@ func TestKubernetesBindings(t *testing.T) {
 			t.Errorf("%s at %v: wrong target %+v", want.Name, want.Site.Start, target)
 		}
 	}
-	const foo = "staging/src/k8s.io/sample-controller/pkg/generated/listers/samplecontroller/v1alpha1/foo.go"
-	var value, iface, pointer string
-	for id, o := range graph.Objects {
-		if len(o.Declarations) == 0 || o.Declarations[0].File != foo || o.Name == nil {
-			continue
-		}
-		switch *o.Name {
-		case "fooLister":
-			value = id
-		case "FooLister":
-			iface = id
-		}
-	}
-	for _, r := range graph.Relations {
-		if r.Semantic == "go.element_type" && r.TargetID == value {
-			pointer = r.SourceID
-		}
-	}
-	var count int
-	for _, r := range graph.Relations {
-		if r.Semantic == "code.implements" && r.TargetID == iface {
-			if r.SourceID == value {
-				t.Error("value incorrectly implements FooLister")
-			}
-			if r.SourceID == pointer {
-				count++
-			}
-		}
-	}
-	if count != 1 {
-		t.Errorf("expected one *fooLister implementation, got %d", count)
-	}
-	if output := os.Getenv("CODEGRAPH_KUBERNETES_GRAPH"); output != "" && !t.Failed() {
-		if err := os.WriteFile(output, data, 0600); err != nil {
-			t.Fatal(err)
-		}
-	}
+	return &graph, data
 }

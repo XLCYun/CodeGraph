@@ -22,7 +22,11 @@ func SourceFiles(ctx context.Context, req contract.Request) ([]string, *contract
 		return nil, storageFailure()
 	}
 	defer os.RemoveAll(tmp)
-	pkgs, err := load(ctx, req, tmp, packages.NeedName|packages.NeedFiles|packages.NeedModule)
+	focus, err := selectFiles(req)
+	if err != nil {
+		return nil, err
+	}
+	pkgs, err := load(ctx, req, tmp, focus, packages.NeedName|packages.NeedFiles|packages.NeedModule)
 	if err != nil {
 		return nil, err
 	}
@@ -33,6 +37,9 @@ func SourceFiles(ctx context.Context, req contract.Request) ([]string, *contract
 			return nil, contract.Fail("analysis_failed", "无法获得完整的 Go 文件清单。")
 		}
 		for _, path := range pkg.GoFiles {
+			if !focus.includes(path) {
+				continue
+			}
 			rel, ok := contract.Within(req.ProjectRoot, path)
 			if !ok {
 				return nil, contract.Fail("analysis_failed", "包文件超出分析范围。")
@@ -46,7 +53,7 @@ func SourceFiles(ctx context.Context, req contract.Request) ([]string, *contract
 	return files, nil
 }
 
-func load(ctx context.Context, req contract.Request, tmp string, mode packages.LoadMode, selection ...string) ([]*packages.Package, *contract.Failure) {
+func load(ctx context.Context, req contract.Request, tmp string, focus *fileSelection, mode packages.LoadMode, selection ...string) ([]*packages.Package, *contract.Failure) {
 	p := req.Project
 	dir := filepath.Join(req.ProjectRoot, p.Root)
 	if _, ok := contract.Within(req.ProjectRoot, filepath.Join(dir, p.ProjectFile)); !ok {
@@ -77,12 +84,17 @@ func load(ctx context.Context, req contract.Request, tmp string, mode packages.L
 	if err != nil || len(patterns) == 0 {
 		return nil, failed
 	}
-	if len(selection) > 0 {
+	if focus != nil {
+		patterns = focus.patterns
+	} else if len(selection) > 0 {
 		patterns = selection
 	}
 	pkgs, err := packages.Load(cfg, patterns...)
 	if err != nil || len(pkgs) == 0 {
 		return nil, failed
+	}
+	if focus != nil && !focus.covered(pkgs, mode&packages.NeedCompiledGoFiles != 0) {
+		return nil, contract.Fail("invalid_request", "指定文件未被当前 Go 项目或构建条件选中。")
 	}
 	return pkgs, nil
 }
@@ -116,7 +128,11 @@ func Stream(ctx context.Context, req contract.Request, emit func(*contract.Graph
 	}
 	defer os.RemoveAll(tmp)
 	const mode = packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles | packages.NeedImports | packages.NeedDeps | packages.NeedModule | packages.NeedTypesSizes
-	pkgs, failure := load(ctx, req, tmp, mode, selection...)
+	focus, failure := selectFiles(req)
+	if failure != nil {
+		return failure
+	}
+	pkgs, failure := load(ctx, req, tmp, focus, mode, selection...)
 	if failure != nil {
 		return failure
 	}
@@ -127,6 +143,10 @@ func Stream(ctx context.Context, req contract.Request, emit func(*contract.Graph
 	failed := contract.Fail("analysis_failed", "项目没有可用的 Go 包或源码不可读取。")
 	g := newGraph()
 	fset := token.NewFileSet()
+	g.selection = focus
+	if focus != nil {
+		focus.fset = fset
+	}
 	reported := map[string]bool{}
 	count := 0
 	packages.Visit(pkgs, func(*packages.Package) bool { return failure == nil }, func(pkg *packages.Package) {
@@ -138,13 +158,13 @@ func Stream(ctx context.Context, req contract.Request, emit func(*contract.Graph
 			return
 		}
 		isRoot := roots[pkg]
-		checkPackage(pkg, fset, isRoot)
+		checkPackage(pkg, fset, isRoot, focus)
 		// A dependency may still export usable declarations after a type
 		// error. Propagate gaps through external imports to their first
 		// project consumer, without discarding proven bindings or marking
 		// unrelated workspace members as incomplete.
-		for _, dep := range pkg.Imports {
-			if !roots[dep] && (dep.IllTyped || dep.Types == nil) {
+		for path, dep := range pkg.Imports {
+			if !roots[dep] && (dep.IllTyped || dep.Types == nil) && focus.needsImport(pkg, path) {
 				if isRoot {
 					g.missingContext[pkg.Types] = true
 				}
@@ -156,7 +176,7 @@ func Stream(ctx context.Context, req contract.Request, emit func(*contract.Graph
 			return
 		}
 		if len(pkg.Syntax) > 0 && pkg.TypesInfo != nil && pkg.Types != nil && pkg.Name != "" {
-			if err := g.project(req.ProjectRoot, pkg); err != nil {
+			if err := g.project(req.ProjectRoot, pkg); err != nil || focus != nil && focus.err != nil {
 				failure = failed
 				return
 			}
@@ -183,6 +203,9 @@ func Stream(ctx context.Context, req contract.Request, emit func(*contract.Graph
 		}
 		g.Graph = contract.Graph{Objects: map[string]*contract.Object{}}
 		pkg.Syntax, pkg.TypesInfo, pkg.TypeErrors = nil, nil, nil
+		if focus != nil {
+			clear(focus.sources)
+		}
 		clear(g.typeErrors)
 		clear(g.reported)
 	})

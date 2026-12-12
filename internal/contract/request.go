@@ -3,6 +3,7 @@ package contract
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 )
 
@@ -23,9 +24,26 @@ func (p Project) Scope() *Project {
 }
 
 type Request struct {
-	Protocol    int     `json:"protocol"`
-	ProjectRoot string  `json:"projectRoot"`
-	Project     Project `json:"project"`
+	Protocol    int      `json:"protocol"`
+	ProjectRoot string   `json:"projectRoot"`
+	Project     Project  `json:"project"`
+	Files       FileList `json:"files,omitempty"`
+}
+
+// Absence means an unrestricted build. A supplied null or empty list must
+// never accidentally trigger an unrestricted build.
+type FileList []string
+
+func (files *FileList) UnmarshalJSON(data []byte) error {
+	var names []string
+	if err := json.Unmarshal(data, &names); err != nil {
+		return err
+	}
+	if len(names) == 0 {
+		return errors.New("empty file selection")
+	}
+	*files = names
+	return nil
 }
 
 type Failure struct {

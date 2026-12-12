@@ -109,6 +109,40 @@ func TestRejectBadResults(t *testing.T) {
 	}
 }
 
+func TestRejectOutOfScopeResults(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"run.go", "save.go"} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte("Save"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	req := contract.Request{Protocol: contract.Protocol, ProjectRoot: root, Files: contract.FileList{"run.go"}}
+	const site = `{"file":"save.go","start":[0,0],"end":[0,4]}`
+	const obj = `{"language":"go","category":"callable","kind":"function","name":"Save","declarations":[` + site + `]`
+	const stub = obj + `,"extensions":{"code.declaration_only":true}}`
+	for name, body := range map[string]string{
+		"expanded": `{"objects":{"x":` + obj + `}},"relations":[],"issues":[]}`,
+		"call":     `{"objects":{"x":` + stub + `},"relations":[{"sourceId":"x","targetId":"x","kind":"call","site":` + site + `}],"issues":[]}`,
+		"issue":    `{"objects":{"x":` + stub + `},"relations":[],"issues":[{"sourceId":"x","kind":"call","site":` + site + `,"reason":"dynamic","message":"unknown"}]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("CODEGRAPH_TEST_RESPONSE", body)
+			var out bytes.Buffer
+			err := build(context.Background(), exe, []contract.Request{req}, defaultTimeout, &out)
+			if err == nil || err.Code != "invalid_graph" || out.Len() != 0 {
+				t.Fatal("unexpected result outside the requested files", err)
+			}
+		})
+	}
+}
+
 func TestRejectCrossProjectReferenceBeforeDelivery(t *testing.T) {
 	exe, err := os.Executable()
 	if err != nil {

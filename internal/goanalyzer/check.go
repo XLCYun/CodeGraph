@@ -28,7 +28,7 @@ func (im imports) Import(path string) (*types.Package, error) {
 // Use the SDK's selected files, module version, and target sizes. Dependencies
 // only need declarations. Keeping their typed package rather than their syntax
 // lets one checker hand off canonical types to each subsequent importer.
-func checkPackage(pkg *packages.Package, fset *token.FileSet, source bool) {
+func checkPackage(pkg *packages.Package, fset *token.FileSet, source bool, focus *fileSelection) {
 	if pkg.PkgPath == "unsafe" {
 		pkg.Types = types.Unsafe
 		return
@@ -39,10 +39,25 @@ func checkPackage(pkg *packages.Package, fset *token.FileSet, source bool) {
 	files := make([]*ast.File, 0, len(pkg.CompiledGoFiles))
 	for _, name := range pkg.CompiledGoFiles {
 		f, err := parser.ParseFile(fset, name, nil, parser.SkipObjectResolution|parser.AllErrors)
-		if err != nil {
+		if err != nil && (!source || focus.includes(name)) {
 			pkg.Errors = append(pkg.Errors, packages.Error{Kind: packages.ParseError, Msg: err.Error()})
 		}
 		if f != nil && f.Name != nil && f.Name.Name != "" && f.Name.Name == pkg.Name {
+			if source && !focus.includes(name) {
+				// Keep the sibling's signature in the package scope, but do
+				// not type check its body or report errors inside it.
+				ast.Inspect(f, func(n ast.Node) bool {
+					switch fn := n.(type) {
+					case *ast.FuncDecl:
+						fn.Body = nil
+						return false
+					case *ast.FuncLit:
+						fn.Body.List = nil
+						return false
+					}
+					return true
+				})
+			}
 			files = append(files, f)
 		}
 	}
@@ -58,6 +73,9 @@ func checkPackage(pkg *packages.Package, fset *token.FileSet, source bool) {
 			return
 		}
 		if e, ok := err.(types.Error); ok {
+			if file := fset.File(e.Pos); file != nil && !focus.includes(file.Name()) {
+				return
+			}
 			pkg.TypeErrors = append(pkg.TypeErrors, e)
 			pkg.Errors = append(pkg.Errors, packages.Error{Kind: packages.TypeError, Pos: fset.Position(e.Pos).String(), Msg: e.Msg})
 		}
@@ -71,7 +89,24 @@ func checkPackage(pkg *packages.Package, fset *token.FileSet, source bool) {
 			FileVersions: map[*ast.File]string{},
 		}
 	}
+	info := pkg.TypesInfo
+	if focus != nil && !source && pkg.Module != nil && pkg.Module.Main {
+		// Retain only enough information to index the actual declarations
+		// behind cross-package references. Release the AST after indexing.
+		info = &types.Info{Defs: map[*ast.Ident]types.Object{}}
+	}
 	var err error
-	pkg.Types, err = cfg.Check(pkg.PkgPath, fset, files, pkg.TypesInfo)
+	pkg.Types, err = cfg.Check(pkg.PkgPath, fset, files, info)
+	if focus != nil {
+		focus.index(pkg, files, info)
+		if source {
+			pkg.Syntax = nil
+			for _, tree := range files {
+				if focus.includes(fset.File(tree.Pos()).Name()) {
+					pkg.Syntax = append(pkg.Syntax, tree)
+				}
+			}
+		}
+	}
 	pkg.IllTyped = err != nil || len(pkg.Errors) > 0
 }

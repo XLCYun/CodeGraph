@@ -19,6 +19,10 @@ type Location struct {
 	Extent *Range `json:"extent,omitempty"`
 }
 
+// DeclarationOnly marks a project symbol retained for a reference or its
+// ownership chain, without expanding the source file that defines it.
+const DeclarationOnly = "code.declaration_only"
+
 type Object struct {
 	Language     string         `json:"language"`
 	Category     string         `json:"category"`

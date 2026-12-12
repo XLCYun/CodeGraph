@@ -110,6 +110,20 @@ CODEGRAPH_KUBERNETES_GRAPH="$PWD/dist/kubernetes-sample.json" \
 go test -count=1 -v ./internal/goanalyzer -run '^TestKubernetes'
 ```
 
+### 单文件审查回归
+
+2026-12-13 在相同快照上使用开发版 CLI，只展开 `sample-controller/controller.go`。在 CodeGraph 根目录运行以下命令，`CODEGRAPH_KUBERNETES_ROOT` 指向准备好的快照。
+
+```sh
+go run ./tools/build
+GOOS=linux GOARCH=amd64 CGO_ENABLED=0 bin/codegraph build "$CODEGRAPH_KUBERNETES_ROOT" \
+  --file staging/src/k8s.io/sample-controller/controller.go --offline > dist/kubernetes-controller.json
+```
+
+本次 Go 1.23.8 实测得到 356 个对象和 575 条关系，其中 234 个对象是未选文件中仅保留声明的项目符号及其归属对象。所有带位置的关系与唯一一个 `dynamic` 问题都在选中文件中。15 个调用点全部命中与选定包测试相同的目标名称、文件及 UTF-16 范围。
+
+`TestKubernetesSelectedFile` 还检查文件清单恰好只有这一项、未选文件中的声明带有 `code.declaration_only` 标记、没有范围外引用或诊断位置。对象数和关系数用于观察变化，验收以实际绑定与范围为准。
+
 ## 5. 全工作区的 CLI 构图和交付
 
 2026-12-12 使用同一份快照和 32 个工作区成员，从 CLI 入口执行离线构图。包含从项目发现、子进程分析、结果校验到 stdout 写入本地文件的全过程。独立复核在构图结束后运行。
@@ -155,4 +169,4 @@ GOOS=linux GOARCH=amd64 CGO_ENABLED=0 GOMAXPROCS=4 GOMEMLIMIT=1600MiB \
 
 macOS ARM64 主机运行 RC1 的 CLI，目标 Linux/amd64，关闭 cgo 和测试变体，使用现成缓存。`/usr/bin/time -l` 记录全量构图耗时 37.83 秒，最大常驻内存 789,397,504 字节。该内存指标与第 5 节的进程组采样口径不同。
 
-[GitHub Actions 工作流](../../.github/workflows/go-kubernetes.yml)在 Linux 上校验源码归档 SHA-256，用同一份前端测试程序依次切换三套项目 SDK，[首次运行全部通过](https://github.com/XLCYun/CodeGraph/actions/runs/48995868426)。工作流对相关文件的推送和发往 `codex/rebuild` 或 `main` 的相关 PR 执行清单与选定包检查。全量复核沿用第 5 节命令，使用 RC1 时将 CLI 路径改为对应平台的预发布程序。仓库只保存验证脚本、固定检查点和基线。
+[GitHub Actions 工作流](../../.github/workflows/go-kubernetes.yml)在 Linux 上校验源码归档 SHA-256，用同一份前端测试程序依次切换三套项目 SDK，[首次运行全部通过](https://github.com/XLCYun/CodeGraph/actions/runs/48995868426)。工作流对相关文件的推送和发往 `codex/rebuild` 或 `main` 的相关 PR 执行清单、选定包与单文件检查。全量复核沿用第 5 节命令，使用 RC1 时将 CLI 路径改为对应平台的预发布程序。仓库只保存验证脚本、固定检查点和基线。

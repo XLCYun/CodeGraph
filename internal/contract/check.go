@@ -12,12 +12,13 @@ import (
 // Checker validates references in any section order. Store integer handles for
 // repeated IDs, paths and labels instead of retaining objects and source text.
 type Checker struct {
-	root    string
-	ids     map[string]uint32
-	parents []uint32
-	labels  map[string]uint32
-	files   map[string]*sourceIndex
-	edges   map[edge]struct{}
+	root     string
+	ids      map[string]uint32
+	parents  []uint32
+	labels   map[string]uint32
+	files    map[string]*sourceIndex
+	selected map[string]bool
+	edges    map[edge]struct{}
 }
 
 type edge struct {
@@ -35,9 +36,16 @@ const undeclared = ^uint32(0)
 
 var errInvalid = errors.New("invalid graph identity or source location")
 
-func NewChecker(root string) *Checker {
-	return &Checker{root: root, ids: map[string]uint32{}, parents: []uint32{0},
+func NewChecker(root string, files ...string) *Checker {
+	c := &Checker{root: root, ids: map[string]uint32{}, parents: []uint32{0},
 		labels: map[string]uint32{}, files: map[string]*sourceIndex{}, edges: map[edge]struct{}{}}
+	if len(files) > 0 {
+		c.selected = make(map[string]bool, len(files))
+		for _, path := range files {
+			c.selected[path] = true
+		}
+	}
+	return c
 }
 
 func (c *Checker) id(name string) uint32 {
@@ -68,6 +76,9 @@ func (c *Checker) Object(name string, obj *Object) error {
 	parent := c.id(obj.ParentID)
 	c.parents[id] = parent
 	for i := range obj.Declarations {
+		if c.selected != nil && !c.selected[obj.Declarations[i].File] && obj.Extensions[DeclarationOnly] != true {
+			return errInvalid
+		}
 		if c.location(&obj.Declarations[i]) == nil {
 			return errInvalid
 		}
@@ -81,7 +92,7 @@ func (c *Checker) Relation(r *Relation) error {
 		return errInvalid
 	}
 	if r.Site != nil {
-		f := c.location(r.Site)
+		f := c.site(r.Site)
 		if f == nil {
 			return errInvalid
 		}
@@ -96,10 +107,17 @@ func (c *Checker) Relation(r *Relation) error {
 
 func (c *Checker) Issue(i *Issue) error {
 	c.id(i.SourceID)
-	if i.Site != nil && c.location(i.Site) == nil {
+	if i.Site != nil && c.site(i.Site) == nil {
 		return errInvalid
 	}
 	return nil
+}
+
+func (c *Checker) site(loc *Location) *sourceIndex {
+	if c.selected != nil && !c.selected[loc.File] {
+		return nil
+	}
+	return c.location(loc)
 }
 
 // Finish rejects dangling references and parent cycles. Only parent links

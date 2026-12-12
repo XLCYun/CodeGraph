@@ -12,11 +12,12 @@ import (
 	"github.com/XLCYun/CodeGraph/internal/contract"
 )
 
-const usage = "Usage: codegraph build <projectRoot> [--config <file>] [--offline] [--timeout <duration>]"
+const usage = "Usage: codegraph build <projectRoot> [--config <file>] [--file <path>]... [--offline] [--timeout <duration>]"
 const defaultTimeout = 15 * time.Minute
 
 type options struct {
 	root, config string
+	files        []string
 	offline      bool
 	timeout      time.Duration
 }
@@ -33,7 +34,7 @@ func parse(args []string) (options, *contract.Failure) {
 		switch {
 		case arg == "--offline":
 			o.offline = true
-		case flag == "--timeout" || flag == "--config":
+		case flag == "--timeout" || flag == "--config" || flag == "--file":
 			if !inline {
 				i++
 				if i == len(args) || strings.HasPrefix(args[i], "--") {
@@ -41,12 +42,18 @@ func parse(args []string) (options, *contract.Failure) {
 				}
 				value = args[i]
 			}
-			if flag == "--config" {
-				if o.config != "" || strings.TrimSpace(value) == "" {
+			if strings.TrimSpace(value) == "" {
+				return o, invalid
+			}
+			switch flag {
+			case "--file":
+				o.files = append(o.files, value)
+			case "--config":
+				if o.config != "" {
 					return o, invalid
 				}
 				o.config = value
-			} else {
+			case "--timeout":
 				t, err := time.ParseDuration(value)
 				if o.timeout != 0 || err != nil || t <= 0 {
 					return o, invalid

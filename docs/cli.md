@@ -3,12 +3,13 @@
 ## 调用方只运行一个命令
 
 ```sh
-codegraph build <projectRoot> [--config <file>] [--offline] [--timeout <duration>]
+codegraph build <projectRoot> [--config <file>] [--file <path>]... [--offline] [--timeout <duration>]
 ```
 
 选用 Go 编写统一 CLI。命令行能被终端、CI 和其他语言以相同方式调用，调用方只需读写 CLI 的标准流。无需启动常驻服务。后续 SDK 可以封装这条命令。主程序不链接各语言的解析器。
 
 - `projectRoot` 是必填目录，按调用方工作目录解析。`--config` 对应 `BuildRequest.configPath`，相对路径以项目根为准。省略时读取根目录的 `codegraph.json`，文件不存在则自动发现入口。
+- `--file` 对应本次请求的 `BuildRequest.files`，可重复指定。省略时展开所选项目的全部普通源码。
 - `--offline` 是调用方的安装策略，不写入项目配置。只使用本机已有的匹配支持包。默认按需下载的范围只有 CodeGraph 官方分析器。项目 SDK 和依赖仍由用户提供。
 - `--timeout` 限制每个分析器子进程的运行时间，默认 `15m`，也可写成 `--timeout=90s`。使用带单位的正时长。下载、主程序校验及向调用方写出结果的时间另计。调用方需要限制整条命令时，应同时设置作业时限。
 - 用重定向保存结果，例如 `codegraph build ./demo --config ci.json > graph.json`。调用方应先检查退出码，再解析对应的输出流。
@@ -18,6 +19,27 @@ codegraph build <projectRoot> [--config <file>] [--offline] [--timeout <duration
 | 0 | 恰好一份 [CodeGraph](../schema/codegraph.schema.json)，含 `issues` 也适用 | 空 |
 | 2 | 空 | 一份 [BuildError](../schema/build-error.schema.json)，请求、根目录或配置无效 |
 | 1 | 空 | 一份 `BuildError`，无法取得可信图或结果无效 |
+
+## 按文件审查改动
+
+以下示例使用当前分支的 CLI 和 Go 分析器。先在 CodeGraph 仓库运行 `go run ./tools/build`，两个程序配套使用。公开的 RC1 尚不支持文件选择。
+
+```sh
+bin/codegraph build ./demo --file run.go --offline > review.json
+bin/codegraph build ./demo --file run.go --file=save.go --offline > review-both.json
+```
+
+假设三个文件中的函数依次调用，`run.go` 的 `Run` 调用 `save.go` 的 `Save`，后者调用 `next.go` 的 `Next`。
+
+| 选择 | 展开的函数 | 调用关系 | 只保留声明的目标 |
+| --- | --- | --- | --- |
+| `run.go` | `Run` | `Run → Save` | `Save` |
+| `run.go` 和 `save.go` | `Run`、`Save` | `Run → Save`、`Save → Next` | `Next` |
+
+- 路径相对 `projectRoot`，可跨包、模块和工作区，重复路径自动去重。配置中的项目范围依然有效。CLI 只启动包含所选文件的项目入口。Go 工具链只以对应包为加载入口，仍读取同包文件及依赖，以便确定类型、接收者和调用目标。
+- 只从选中文件提取带源码位置的关系和诊断。对直接涉及的其他项目内声明及其必要的父对象，保留名称位置和 `parentId`，用 `extensions["code.declaration_only"] = true` 标识。它们没有展开的函数体和局部变量。类型检查仍可提供选中代码能证明的结构关系，缺失的必要上下文仍可产生项目级问题。
+- 文件选择适合检查改动代码使用了什么。它不搜索其他文件里的调用方。审查公共接口变更时，需用全量图反查调用方。调用方自行提供当前快照里的文件列表，CLI 不读取 Git diff。
+- 传入现存的普通 `.go` 文件。绝对路径、`..`、越界链接、目录、测试文件、vendor、未选项目或被当前构建条件排除的文件会导致 `invalid_request`，退出码为 2。CI 从变更清单取值时要过滤已删除文件和不符合构建条件的文件。清单为空时跳过任务，省略所有 `--file` 会触发全量分析。
 
 ## 当前的 Go 输入范围
 
@@ -64,9 +86,12 @@ codegraph build <projectRoot> [--config <file>] [--offline] [--timeout <duration
 {
   "protocol": 1,
   "projectRoot": "/work/demo",
+  "files": ["run.go"],
   "project": {"root": ".", "language": "go", "projectFile": "go.mod"}
 }
 ```
+
+`files` 可省略，提供时必须为非空列表。CLI 按入口分组后发送，各组路径仍然相对共同的 `projectRoot`。CLI 校验图时拒绝未选文件中的引用点、问题位置及没有声明标记的范围外源码对象。
 
 成功时，子进程以 0 退出，stdout 为一份满足 v1 Schema 的图，路径相对 `projectRoot`。协议主版本由分析器检查。失败时非零退出，stderr 输出 `BuildError`。主程序不直接透传未经验证的日志、绝对路径或环境变量。普通源码错误尽量记在图的 `issues`。单项目直接交付校验过的图，多项目在各自的 ID 范围内校验，合并时保持引用的一一对应。
 

@@ -92,13 +92,13 @@ func configure(o options) ([]contract.Request, *contract.Failure) {
 		seen[name] = p
 		requests = append(requests, contract.Request{Protocol: contract.Protocol, ProjectRoot: root, Project: p})
 	}
-	return groupWorkspaces(requests)
+	return groupWorkspaces(requests, o.files)
 }
 
 // A workspace may live next to its members rather than above them. Deduplicate
 // by resolved directory only for membership, never to join symbols.
-func groupWorkspaces(requests []contract.Request) ([]contract.Request, *contract.Failure) {
-	if len(requests) < 2 {
+func groupWorkspaces(requests []contract.Request, files []string) ([]contract.Request, *contract.Failure) {
+	if len(requests) < 2 && files == nil {
 		return requests, nil
 	}
 	owners := map[string]contract.Project{}
@@ -134,7 +134,34 @@ func groupWorkspaces(requests []contract.Request) ([]contract.Request, *contract
 		}
 		out = append(out, req)
 	}
-	return out, nil
+	if files == nil {
+		return out, nil
+	}
+	byModule, err := goproject.FilesByModule(requests[0].ProjectRoot, files)
+	if err != nil {
+		return nil, err
+	}
+	byProject := map[string][]string{}
+	for module, paths := range byModule {
+		key := filepath.Join(module, "go.mod")
+		if owner, ok := owners[module]; ok {
+			key = filepath.Join(owner.Root, owner.ProjectFile)
+		}
+		byProject[key] = append(byProject[key], paths...)
+	}
+	selected := out[:0]
+	for _, req := range out {
+		key := filepath.Join(req.Project.Root, req.Project.ProjectFile)
+		if paths, ok := byProject[key]; ok {
+			req.Files = paths
+			selected = append(selected, req)
+			delete(byProject, key)
+		}
+	}
+	if len(byProject) != 0 {
+		return nil, contract.Fail("invalid_request", "指定文件不属于选定的 Go 模块或工作区。")
+	}
+	return selected, nil
 }
 
 func entry(dir string) string {

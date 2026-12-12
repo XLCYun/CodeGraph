@@ -17,6 +17,7 @@ import (
 // All identities are scoped to a single packages.Load result.
 type graph struct {
 	contract.Graph
+	selection      *fileSelection
 	ids            map[types.Object]string
 	packages       map[*types.Package]string
 	facts          map[[3]string]bool
@@ -122,7 +123,7 @@ func (f *source) declare(name *ast.Ident, category, kind, parent string, extent 
 	return id
 }
 
-func (f *source) typeDecl(spec *ast.TypeSpec, owner string, extent ast.Node) {
+func typeKind(spec *ast.TypeSpec) string {
 	kind := "defined_type"
 	switch spec.Type.(type) {
 	case *ast.InterfaceType:
@@ -133,7 +134,11 @@ func (f *source) typeDecl(spec *ast.TypeSpec, owner string, extent ast.Node) {
 	if spec.Assign.IsValid() {
 		kind = "type_alias"
 	}
-	f.owners[spec] = f.declare(spec.Name, "type", kind, owner, extent)
+	return kind
+}
+
+func (f *source) typeDecl(spec *ast.TypeSpec, owner string, extent ast.Node) {
+	f.owners[spec] = f.declare(spec.Name, "type", typeKind(spec), owner, extent)
 }
 
 // Register package types across all files before attaching methods.
@@ -203,7 +208,7 @@ func (f *source) declarations() {
 					t, recv = p.Elem(), "pointer"
 				}
 				if named, ok := t.(*types.Named); ok {
-					parent = f.ids[named.Obj()]
+					parent = f.target(named.Obj())
 				}
 			}
 			id := f.declare(x.Name, "callable", kind, parent, x)
@@ -258,6 +263,11 @@ func (g *graph) packageID(p *types.Package) string {
 	if id := g.packages[p]; id != "" {
 		return id
 	}
+	if g.selection != nil && g.selection.packagePos[p].IsValid() {
+		id := g.contextObject("container", "package", p.Name(), "", g.selection.packagePos[p])
+		g.packages[p] = id
+		return id
+	}
 	id := g.add("container", "package", p.Path(), "", "external")
 	g.packages[p] = id
 	return id
@@ -275,7 +285,8 @@ func (g *graph) target(obj types.Object) string {
 	if id := g.ids[obj]; id != "" {
 		return id
 	}
-	if g.sourcePackages[obj.Pkg()] {
+	context := g.selection.isContext(obj)
+	if g.sourcePackages[obj.Pkg()] && !context {
 		return ""
 	}
 	cat, kind := "", ""
@@ -298,6 +309,11 @@ func (g *graph) target(obj types.Object) string {
 		}
 	default:
 		return ""
+	}
+	if context {
+		id := g.contextTarget(obj, cat, kind)
+		g.ids[obj] = id
+		return id
 	}
 	id := g.add(cat, kind, obj.Name(), g.packageID(obj.Pkg()), "external")
 	g.ids[obj] = id

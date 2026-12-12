@@ -118,6 +118,144 @@ class CLITest(unittest.TestCase):
         self.assertGraph(self.call("build", ".", "--offline"), expected)
         self.assertEqual(before, {p: p.read_bytes() for p in self.root.iterdir()})
 
+    def test_selected_file_keeps_only_direct_declarations(self):
+        self.module("package demo\nfunc Run() { Save() }\n")
+        (self.root / "save.go").write_text(
+            "package demo\nfunc Save() { inner := 1; Next(inner) }\nfunc Ignored() { Unknown() }\n")
+        (self.root / "caller.go").write_text("package demo\nfunc Caller() { Run() }\n")
+        (self.root / "next.go").write_text("package demo\nfunc Next(n int) { Later() }\n")
+        graph = self.call("build", ".", "--offline", "--file", "run.go")
+        self.assertEqual(graph["issues"], [])
+        self.assertCountEqual([o["name"] for o in graph["objects"].values()], ["demo", "Run", "Save"])
+        call, = graph["relations"]
+        target = graph["objects"][call["targetId"]]
+        self.assertEqual((call["kind"], call["site"]["file"], target["name"]), ("call", "run.go", "Save"))
+        self.assertEqual(target["declarations"], [{"file": "save.go", "start": [1, 5], "end": [1, 9]}])
+        self.assertTrue(target["extensions"]["code.declaration_only"])
+        graph = self.call("build", ".", "--file=run.go", "--file", "save.go", "--offline")
+        names = {o["name"]: o for o in graph["objects"].values()}
+        self.assertIn("inner", names)
+        self.assertNotIn("Later", names)
+        self.assertNotIn("code.declaration_only", names["Save"].get("extensions", {}))
+        self.assertTrue(names["Next"]["extensions"]["code.declaration_only"])
+        self.assertEqual([i["site"]["file"] for i in graph["issues"]], ["save.go"])
+        self.assertCountEqual([graph["objects"][r["targetId"]]["name"]
+                               for r in graph["relations"] if r["kind"] == "call"], ["Save", "Next"])
+
+    def test_selected_workspace_file_binds_methods_and_fields(self):
+        self.make_module("app", "example.org/app", """package app
+import "example.org/db"
+func Run(s db.Store, d *db.Disk) { local := s; local.Save(); d.Save(); _ = d.N }
+""")
+        self.make_module("db", "example.org/db", """package db
+type Store interface { Save() }
+type Underlying Disk
+type Disk struct { N int }
+func (*Disk) Save() { Next() }
+func Next() {}
+""")
+        (self.root / "config").mkdir()
+        (self.root / "config/go.work").write_text("go 1.23.0\nuse (\n ../app\n ../db\n)\n")
+        args = ("build", ".", "--offline", "--file", "app/code.go")
+        graph = self.call(*args)
+        self.assertEqual(graph["issues"], [])
+        objects = graph["objects"]
+        by_name = {o["name"]: o for o in objects.values()}
+        self.assertNotIn("Next", by_name)
+        self.assertNotIn("Underlying", by_name)
+        self.assertEqual(objects[by_name["N"]["parentId"]]["name"], "Disk")
+        calls = []
+        for edge in graph["relations"]:
+            if "site" in edge:
+                self.assertEqual(edge["site"]["file"], "app/code.go")
+            if edge["kind"] == "call":
+                target = objects[edge["targetId"]]
+                self.assertTrue(target["extensions"]["code.declaration_only"])
+                self.assertEqual(target["declarations"][0]["file"], "db/code.go")
+                calls.append((objects[edge["receiverId"]]["name"], target["kind"],
+                              objects[target["parentId"]]["name"], target["extensions"].get("go.receiver")))
+        self.assertCountEqual(calls, [("local", "interface_method", "Store", None),
+                                      ("d", "method", "Disk", "pointer")])
+        for name in ("s", "local"):
+            self.assertEqual([objects[r["targetId"]]["name"] for r in graph["relations"]
+                              if r.get("semantic") == "code.has_type" and
+                              objects[r["sourceId"]]["name"] == name], ["Store"])
+        both = self.call(*args, "--file", "db/code.go")
+        self.assertEqual(both["issues"], [])
+        self.assertFalse(any(o.get("extensions", {}).get("code.declaration_only")
+                             for o in both["objects"].values()))
+        self.assertCountEqual([both["objects"][r["targetId"]]["name"]
+                               for r in both["relations"] if r["kind"] == "call"], ["Save", "Save", "Next"])
+
+    def test_dependency_used_only_in_skipped_body(self):
+        self.module("package demo\nfunc Run() { Save() }\n")
+        (self.root / "save.go").write_text(
+            'package demo\nimport "example.org/missing"\nfunc Save() { missing.Store() }\n')
+        args = ("build", ".", "--offline", "--file", "run.go")
+        graph = self.call(*args)
+        self.assertEqual(graph["issues"], [])
+        self.assertEqual([graph["objects"][r["targetId"]]["name"] for r in graph["relations"]], ["Save"])
+        both = self.call(*args, "--file=save.go")
+        self.assertTrue(any(i.get("site", {}).get("file") == "save.go" and i["reason"] == "missing_context"
+                            for i in both["issues"]))
+        (self.root / "save.go").write_text(
+            'package demo\nimport "example.org/missing"\nfunc Save() missing.Value { panic(0) }\n')
+        self.assertTrue(any(i["reason"] == "missing_context" for i in self.call(*args)["issues"]))
+
+    def test_selected_method_keeps_receiver_and_utf16_name_position(self):
+        self.module("package demo\nfunc (d Disk) Run() { 保存() }\n")
+        (self.root / "model.go").write_text(
+            "package demo\ntype Disk struct { private int }\n//line virtual.go:1\n/*😀*/ func 保存() {}\n",
+            encoding="utf-8")
+        graph = self.call("build", ".", "--file", "run.go", "--offline")
+        self.assertEqual(graph["issues"], [])
+        names = {o["name"]: o for o in graph["objects"].values()}
+        self.assertNotIn("private", names)
+        self.assertEqual(graph["objects"][names["Run"]["parentId"]], names["Disk"])
+        self.assertEqual(names["保存"]["declarations"], [{"file": "model.go", "start": [3, 12], "end": [3, 14]}])
+
+    def test_selected_files_route_to_independent_modules(self):
+        for name in ("one", "two", "unused"):
+            self.make_module(name, "example.org/same", "package same\nfunc Run() { Save() }\nfunc Save() {}\n")
+        (self.root / "unused/go.mod").write_text("module example.org/same\ngo 1.999.0\n")
+        graph = self.call("build", ".", "--offline", "--file=one/code.go",
+                          "--file", "./one/code.go", "--file", "two/code.go")
+        self.assertEqual(graph["issues"], [])
+        pairs = [(r["site"]["file"], graph["objects"][r["targetId"]]["declarations"][0]["file"])
+                 for r in graph["relations"] if r["kind"] == "call"]
+        self.assertCountEqual(pairs, [(f"{name}/code.go", f"{name}/code.go") for name in ("one", "two")])
+
+    def test_invalid_file_selection_never_falls_back_to_full_build(self):
+        app = self.make_module("app", "example.org/app", "package app\nfunc Run() {}\n")
+        self.make_module("app/nested", "example.org/nested", "package nested\n")
+        (self.root / "codegraph.json").write_text('{"projects":[{"root":"app"}]}')
+        (app / "code_test.go").write_text("package app\n")
+        (app / "ignored.go").write_text("//go:build never\n\npackage app\n")
+        (app / "folder.go").mkdir()
+        with tempfile.TemporaryDirectory() as outside:
+            path = Path(outside) / "out.go"
+            path.write_text("package app\n")
+            (app / "link.go").symlink_to(path)
+            for name in ("", "app/go.mod", "app/missing.go", str(app / "code.go"),
+                         "app/../app/code.go", "app/link.go", "app/folder.go", "app/ignored.go",
+                         "app/code_test.go", "app/nested/code.go"):
+                with self.subTest(name=name):
+                    error = self.call("build", ".", "--offline", "--file", "app/code.go",
+                                      "--file", name, status=2)
+                    self.assertEqual(error["code"], "invalid_request")
+                    self.assertNotIn(str(self.root), error["message"])
+
+    def test_analyzer_rejects_empty_file_lists(self):
+        self.module("package demo\nfunc Run() {}\n")
+        for files in (None, [], [""]):
+            request = {"protocol": 1, "projectRoot": str(self.root), "files": files,
+                       "project": {"language": "go", "root": ".", "projectFile": "go.mod"}}
+            proc = subprocess.run([self.bin / ("codegraph-go" + EXE)], input=json.dumps(request),
+                                  text=True, capture_output=True, timeout=10)
+            self.assertEqual(proc.returncode, 2)
+            self.assertFalse(proc.stdout)
+            self.assertEqual(json.loads(proc.stderr)["code"], "invalid_request")
+
     def test_partial_result_in_configured_subdirectory(self):
         expected = self.sample(where="lib")
         config = {"projects": [{"root": "lib", "language": "go", "projectFile": "go.mod"}]}

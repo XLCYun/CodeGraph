@@ -8,6 +8,7 @@
 | --- | --- | --- |
 | [v1 契约](contract.md)和[子进程](../cmd/codegraph/process_test.go) | 成功与失败分流、协议主版本、损坏输出、引用端点、父链、UTF-16 范围和独立项目 ID 重映射、大图分批校验、超时与临时文件清理 | 多语言调度 |
 | [Go 构图](../tests/test_cli.py) | 四文件对照、指针与泛型类型、嵌入方法、跨模块绑定、多个 Git 根、vendor、平台选择、部分失败 | 更多复合类型、显式标签、测试变体和 cgo |
+| [按文件审查](cli.md#按文件审查改动) | 开发版可按文件选择同包、跨模块和独立项目的源码，保留直接引用的声明与接收者。Kubernetes 单文件与选定包共用 15 个调用检查点 | 下一版配套 CLI 与分析器的发布验证 |
 | [安装器](../internal/pack/pack_test.go) | [公开预发布版](https://github.com/XLCYun/CodeGraph/releases/tag/analyzer-go-v0.1.0-rc.1)的六种主机下载、校验、跨文件构图、离线复用和篡改拒绝 | 更多主机与 SDK 组合、两个新协议版本间的回滚 |
 | [Kubernetes 基准](../proposals/go-analyzer/kubernetes.md) | 8,017 个路径与清单一致，样本图和全量图的 15 个调用目标全部匹配。已记录全流程耗时、图大小和内存采样 | 其他版本和构建条件下的覆盖率 |
 

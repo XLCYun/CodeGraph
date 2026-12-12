@@ -62,7 +62,7 @@ func build(ctx context.Context, path string, requests []contract.Request, timeou
 			}
 			continue
 		}
-		if err := validateProject(ctx, file, req.ProjectRoot, merged, i); err != nil {
+		if err := validateProject(ctx, file, req, merged, i); err != nil {
 			return err
 		}
 		success++
@@ -89,11 +89,11 @@ func build(ctx context.Context, path string, requests []contract.Request, timeou
 	return nil
 }
 
-func validateProject(ctx context.Context, file *os.File, root string, merged *contract.Spool, index int) *contract.Failure {
+func validateProject(ctx context.Context, file *os.File, req contract.Request, merged *contract.Spool, index int) *contract.Failure {
 	if _, err := file.Seek(0, io.SeekStart); err != nil {
 		return storageFailure()
 	}
-	checker := contract.NewChecker(root)
+	checker := contract.NewChecker(req.ProjectRoot, req.Files...)
 	var sink schema.GraphSink = checker
 	if merged != nil {
 		sink = &projectSink{checker: checker, merged: merged, prefix: strconv.Itoa(index) + "/"}
