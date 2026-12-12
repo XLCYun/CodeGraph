@@ -1,0 +1,71 @@
+name: Go SDK and Kubernetes regression
+
+on:
+  push:
+    branches: [codex/golang, codex/rebuild, main]
+    paths:
+      - '.github/workflows/go-kubernetes.yml'
+      - 'internal/goanalyzer/**'
+      - 'internal/goproject/**'
+      - 'internal/contract/**'
+      - 'schema/**'
+      - 'tools/release.*'
+      - 'proposals/go-analyzer/kubernetes.calls.json'
+  pull_request:
+    branches: [codex/rebuild, main]
+    paths:
+      - '**/*.go'
+      - 'schema/**'
+      - 'tools/release.*'
+      - 'proposals/go-analyzer/kubernetes.calls.json'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  selected-packages:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      GOTOOLCHAIN: local
+      GOWORK: 'off'
+      CGO_ENABLED: '0'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: '1.27.5'
+          cache-dependency-path: tools/release.sum
+      - name: Verify and unpack the fixed Kubernetes snapshot
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/kube.tar.gz" \
+            https://codeload.github.com/kubernetes/kubernetes/tar.gz/70d3cc986aa8221cd1dfb1121852688902d3bf53
+          echo "f724ea80fbbf98314b22f791f2ca054648788280e5032c1760888fc0df93a0e5  $RUNNER_TEMP/kube.tar.gz" | sha256sum -c -
+          CODEGRAPH_KUBERNETES_ROOT="$RUNNER_TEMP/kubernetes"
+          echo "CODEGRAPH_KUBERNETES_ROOT=$CODEGRAPH_KUBERNETES_ROOT" >> "$GITHUB_ENV"
+          mkdir -p "$CODEGRAPH_KUBERNETES_ROOT"
+          tar -xzf "$RUNNER_TEMP/kube.tar.gz" --strip-components=1 -C "$CODEGRAPH_KUBERNETES_ROOT"
+      - name: Compile the release frontend once and check project SDK 1.27.5
+        run: |
+          go test -modfile=tools/release.mod -c -o "$RUNNER_TEMP/kube.test" ./internal/goanalyzer
+          cd internal/goanalyzer
+          "$RUNNER_TEMP/kube.test" -test.v -test.run '^TestKubernetes'
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: '1.26.12'
+          cache: false
+      - name: Check project SDK 1.26.12
+        working-directory: internal/goanalyzer
+        run: |
+          "$RUNNER_TEMP/kube.test" -test.v -test.run '^TestKubernetes'
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: '1.23.8'
+          cache: false
+      - name: Check project SDK 1.23.8
+        working-directory: internal/goanalyzer
+        run: |
+          "$RUNNER_TEMP/kube.test" -test.v -test.run '^TestKubernetes'
