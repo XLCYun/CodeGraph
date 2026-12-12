@@ -65,7 +65,11 @@ func (f *source) explicit(names []*ast.Ident, t ast.Expr) {
 			continue
 		}
 		f.skip[n] = true
-		if name != nil {
+		if name == nil {
+			// Only the element has a name here. Preserve that source reference
+			// separately from the identity of the whole constructed type.
+			f.fact(f.ids[v], f.typeID(v.Type()), "code.has_type")
+		} else {
 			if obj, ok := f.info.Uses[name].(*types.TypeName); ok && types.Identical(obj.Type(), v.Type()) {
 				f.reference(f.ids[v], f.target(obj), "code.has_type", name)
 				f.skip[name] = true
@@ -74,29 +78,25 @@ func (f *source) explicit(names []*ast.Ident, t ast.Expr) {
 	}
 }
 
-func (f *source) inferred(t types.Type) string {
-	switch v := t.(type) {
-	case *types.Named:
-		if v.TypeArgs().Len() == 0 {
-			return f.target(v.Obj())
-		}
-	case *types.Alias:
-		if v.TypeArgs().Len() == 0 {
-			return f.target(v.Obj())
-		}
-	case *types.TypeParam:
-		return f.target(v.Obj())
-	case *types.Basic:
-		if v.Kind() != types.Invalid {
-			return f.target(types.Universe.Lookup(v.Name()))
-		}
-	}
-	return ""
-}
-
 func (f *source) bindings() {
+	results := map[string]*types.Tuple{}
 	f.walk(func(n ast.Node, owner string) {
 		switch x := n.(type) {
+		case *ast.FuncDecl:
+			if fn, ok := f.info.Defs[x.Name].(*types.Func); ok {
+				results[owner] = fn.Signature().Results()
+			}
+		case *ast.FuncLit:
+			if sig, ok := f.info.TypeOf(x).(*types.Signature); ok {
+				results[owner] = sig.Results()
+			}
+		case *ast.ReturnStmt:
+			want := results[owner]
+			if want.Len() == len(x.Results) {
+				for i, value := range x.Results {
+					f.implements(f.info.TypeOf(value), want.At(i).Type())
+				}
+			}
 		case *ast.ImportSpec:
 			obj := f.info.Implicits[x]
 			if x.Name != nil {
@@ -117,11 +117,11 @@ func (f *source) bindings() {
 					f.implements(f.info.TypeOf(v), f.info.TypeOf(x.Type))
 				}
 			}
+		case *ast.IncDecStmt:
+			f.write(owner, x.X, true)
 		case *ast.AssignStmt:
 			for i, lhs := range x.Lhs {
-				if name := ident(lhs); name != nil {
-					f.writes[name] = true
-				}
+				f.write(owner, lhs, x.Tok != token.ASSIGN && x.Tok != token.DEFINE)
 				if x.Tok == token.ASSIGN && len(x.Lhs) == len(x.Rhs) {
 					f.implements(f.info.TypeOf(x.Rhs[i]), f.info.TypeOf(lhs))
 				}
@@ -133,7 +133,7 @@ func (f *source) bindings() {
 				return
 			}
 			if v, ok := f.info.Defs[x].(*types.Var); ok && f.ids[v] != "" {
-				f.fact(f.ids[v], f.inferred(v.Type()), "code.has_type")
+				f.fact(f.ids[v], f.typeID(v.Type()), "code.has_type")
 			}
 			obj := f.info.Uses[x]
 			if obj == nil {
@@ -148,19 +148,33 @@ func (f *source) bindings() {
 				sem = "code.type_use"
 			case *types.Var, *types.Const:
 				sem = "code.reads"
-				if f.writes[x] {
-					sem = "code.writes"
-				}
 			}
 			f.reference(owner, f.target(obj), sem, x)
 		}
 	})
 }
 
+// The ordinary identifier visit records the read half of +=, ++, etc.
+func (f *source) write(owner string, expr ast.Expr, readAlso bool) {
+	name := ident(expr)
+	if name == nil {
+		return
+	}
+	if v, ok := f.info.Uses[name].(*types.Var); ok {
+		f.reference(owner, f.target(v), "code.writes", name)
+		if !readAlso {
+			f.skip[name] = true
+		}
+	}
+}
+
 func (f *source) call(owner string, c *ast.CallExpr) {
 	if f.info.Types[c.Fun].IsType() {
-		return
-	} // conversion
+		if len(c.Args) == 1 {
+			f.implements(f.info.TypeOf(c.Args[0]), f.info.TypeOf(c.Fun))
+		}
+		return // A type conversion has no call target.
+	}
 	if t := f.info.TypeOf(c.Fun); t != nil {
 		if sig, ok := t.Underlying().(*types.Signature); ok {
 			for i, arg := range c.Args {
@@ -230,29 +244,4 @@ func (f *source) call(owner string, c *ast.CallExpr) {
 	}
 	f.Relations = append(f.Relations, contract.Relation{SourceID: owner, TargetID: target,
 		Kind: "call", ReceiverID: recv, Site: f.site(at)})
-}
-
-// Limit candidate pairs to actual uses of concrete values as interfaces.
-// In particular, never substitute the named element of a pointer.
-func (f *source) implements(actual, want types.Type) {
-	v, ok := actual.(*types.Named)
-	if !ok || v.TypeArgs().Len() > 0 {
-		return
-	}
-	t, ok := want.(*types.Named)
-	if !ok || t.TypeArgs().Len() > 0 || types.IsInterface(v) {
-		return
-	}
-	iface, ok := t.Underlying().(*types.Interface)
-	if !ok || !types.Implements(v, iface) {
-		return
-	}
-	f.fact(f.target(v.Obj()), f.target(t.Obj()), "code.implements")
-	methods := types.NewMethodSet(v)
-	for i := 0; i < iface.NumMethods(); i++ {
-		requirement := iface.Method(i)
-		if sel := methods.Lookup(requirement.Pkg(), requirement.Name()); sel != nil {
-			f.fact(f.target(sel.Obj()), f.target(requirement), "code.implements")
-		}
-	}
 }

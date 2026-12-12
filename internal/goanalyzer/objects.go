@@ -11,6 +11,7 @@ import (
 
 	"github.com/XLCYun/CodeGraph/internal/contract"
 	"golang.org/x/tools/go/packages"
+	"golang.org/x/tools/go/types/typeutil"
 )
 
 // All identities are scoped to a single packages.Load result.
@@ -23,6 +24,7 @@ type graph struct {
 	missingContext bool
 	typeErrors     map[token.Pos]bool
 	initializers   map[string]string
+	constructed    typeutil.Map
 }
 
 func newGraph() *graph {
@@ -55,7 +57,6 @@ type source struct {
 	data      []byte
 	owners    map[ast.Node]string
 	skip      map[*ast.Ident]bool
-	writes    map[*ast.Ident]bool
 }
 
 func (g *graph) source(root string, pkg *packages.Package, tree *ast.File) (*source, error) {
@@ -74,7 +75,7 @@ func (g *graph) source(root string, pkg *packages.Package, tree *ast.File) (*sou
 		g.packages[pkg.Types] = id
 	}
 	f := &source{graph: g, currentPackage: pkg.Types, info: pkg.TypesInfo, tree: tree, file: file, path: path, pkg: id, data: data,
-		owners: map[ast.Node]string{}, skip: map[*ast.Ident]bool{}, writes: map[*ast.Ident]bool{}}
+		owners: map[ast.Node]string{}, skip: map[*ast.Ident]bool{}}
 	g.Objects[id].Declarations = append(g.Objects[id].Declarations, *f.site(tree.Name))
 	return f, nil
 }
@@ -262,6 +263,8 @@ func (g *graph) target(obj types.Object) string {
 	}
 	if fn, ok := obj.(*types.Func); ok {
 		obj = fn.Origin()
+	} else if v, ok := obj.(*types.Var); ok {
+		obj = v.Origin()
 	}
 	if id := g.ids[obj]; id != "" {
 		return id

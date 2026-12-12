@@ -306,6 +306,106 @@ class CLITest(unittest.TestCase):
         self.assertEqual((issue["reason"], issue["kind"]), ("unresolved", "reference"))
         self.assertEqual(issue["site"]["start"], [3, 17])
 
+    def test_pointer_identity_and_interface_assertion(self):
+        self.module("""package demo
+type Store interface { Save() }
+type Disk struct{}
+func (*Disk) Save() {}
+var _ Store = (*Disk)(nil)
+func Run(p *Disk, s Store) {
+    d := Disk{}
+    q := &d
+    q.Save()
+    p.Save()
+    s.Save()
+}
+""")
+        graph = self.call("build", ".", "--offline")
+        self.assertEqual(graph["issues"], [])
+        objects = graph["objects"]
+        ids = {o["name"]: k for k, o in objects.items()}
+        ptr, = [k for k, o in objects.items() if o["kind"] == "pointer_type"]
+        self.assertEqual((objects[ptr]["origin"], objects[ptr]["name"],
+                          objects[ptr]["declarations"]), ("implicit", None, []))
+        def edges(semantic):
+            return {(r["sourceId"], r["targetId"]) for r in graph["relations"]
+                    if r.get("semantic") == semantic}
+        self.assertEqual(edges("go.element_type"), {(ptr, ids["Disk"])})
+        self.assertTrue({(ids["p"], ptr), (ids["q"], ptr), (ids["d"], ids["Disk"])}
+                        <= edges("code.has_type"))
+        method, = [k for k, o in objects.items() if o["kind"] == "method"]
+        abstract, = [k for k, o in objects.items() if o["kind"] == "interface_method"]
+        self.assertEqual(edges("code.implements"), {(ptr, ids["Store"]), (method, abstract)})
+        self.assertCountEqual([(r["receiverId"], r["targetId"]) for r in graph["relations"]
+                               if r["kind"] == "call"],
+                              [(ids["p"], method), (ids["q"], method), (ids["s"], abstract)])
+
+    def test_promoted_method_and_embedded_interface_provenance(self):
+        self.module("""package demo
+type A interface{ Save() }
+type B interface{ Save() }
+type Store interface{ A; B }
+type Disk struct{}
+func (Disk) Save() {}
+type Wrapper struct{ Disk }
+func New() Store { return Wrapper{} }
+func Run(w Wrapper) { w.Save(); New().Save() }
+""")
+        g = self.call("build", ".", "--offline")
+        self.assertEqual(g["issues"], [])
+        objs = g["objects"]
+        ids = {v["name"]: k for k, v in objs.items() if v["kind"] != "field"}
+        by_owner = {objs[v["parentId"]]["name"]: k for k, v in objs.items() if v["name"] == "Save"}
+        self.assertEqual(set(by_owner), {"A", "B", "Disk"})
+        self.assertCountEqual([(e["sourceId"], e["targetId"]) for e in g["relations"]
+                               if e.get("semantic") == "code.implements"],
+                              [(ids["Wrapper"], ids["Store"]), (by_owner["Disk"], by_owner["A"]),
+                               (by_owner["Disk"], by_owner["B"])])
+        calls = [r for r in g["relations"] if r["kind"] == "call"
+                 and objs[r["targetId"]]["name"] == "Save"]
+        direct, indirect = sorted(calls, key=lambda c: c["site"]["start"])
+        self.assertEqual((direct["receiverId"], direct["targetId"]), (ids["w"], by_owner["Disk"]))
+        self.assertNotIn("receiverId", indirect)
+        self.assertIn(indirect["targetId"], (by_owner["A"], by_owner["B"]))
+
+    def test_generic_interface_conversion_is_instance_specific(self):
+        self.module("""package demo
+type Reader[T any] interface{ Read() T }
+type Box[T any] struct{ V T }
+func (b Box[T]) Read() T { return b.V }
+func Run(other Box[string]) {
+    n := Box[int]{}
+    r := Reader[int](n)
+    _ = r.Read()
+    _ = other.Read()
+}
+""")
+        g = self.call("build", ".", "--offline")
+        self.assertEqual(g["issues"], [])
+        objs = g["objects"]
+        names = {k: o["name"] for k, o in objs.items()}
+        types = {names[r["sourceId"]]: r["targetId"] for r in g["relations"]
+                 if r.get("semantic") == "code.has_type"}
+        self.assertNotEqual(types["n"], types["other"])
+        self.assertEqual(objs[types["n"]]["signature"], "Box[int]")
+        self.assertEqual(objs[types["r"]]["signature"], "Reader[int]")
+        self.assertEqual([(r["sourceId"], r["targetId"]) for r in g["relations"]
+                          if r.get("semantic") == "code.implements"
+                          and objs[r["sourceId"]]["category"] == "type"],
+                         [(types["n"], types["r"])])
+        self.assertCountEqual([objs[r["targetId"]]["kind"] for r in g["relations"]
+                               if r["kind"] == "call"], ["interface_method", "method"])
+        self.assertTrue(any(names[r["targetId"]] == "V" and r.get("semantic") == "code.reads"
+                            for r in g["relations"]))
+
+    def test_read_modify_write_sites(self):
+        self.module("package demo\nfunc Run(n int) {\n n++\n n += 1\n n = 2\n}\n")
+        g = self.call("build", ".", "--offline")
+        self.assertCountEqual([(r["site"]["start"][0], r["semantic"]) for r in g["relations"]
+                               if g["objects"][r["targetId"]]["name"] == "n"],
+                              [(2, "code.reads"), (2, "code.writes"), (3, "code.reads"),
+                               (3, "code.writes"), (4, "code.writes")])
+
 
 if __name__ == "__main__":
     unittest.main()
