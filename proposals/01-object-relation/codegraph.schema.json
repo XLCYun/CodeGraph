@@ -1,0 +1,98 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "CodeGraph · Object / Relation 提案",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["objects", "relations", "issues"],
+  "properties": {
+    "objects": {
+      "type": "object",
+      "propertyNames": { "$ref": "#/$defs/id" },
+      "additionalProperties": { "$ref": "#/$defs/object" }
+    },
+    "relations": { "type": "array", "items": { "$ref": "#/$defs/relation" } },
+    "issues": { "type": "array", "items": { "$ref": "#/$defs/issue" } }
+  },
+  "$defs": {
+    "id": { "type": "string", "minLength": 1 },
+    "identifier": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
+    "qualified": { "type": "string", "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$" },
+    "extensions": {
+      "type": "object",
+      "propertyNames": { "$ref": "#/$defs/qualified" }
+    },
+    "position": {
+      "description": "从 0 开始的行号与 UTF-16 列号。",
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 2,
+      "items": { "type": "integer", "minimum": 0 }
+    },
+    "location": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["file", "start", "end"],
+      "properties": {
+        "file": {
+          "type": "string",
+          "pattern": "^[^/\\\\]+(/[^/\\\\]+)*$",
+          "not": { "pattern": "^[A-Za-z]:|(^|/)\\.{1,2}(/|$)" }
+        },
+        "start": { "$ref": "#/$defs/position" },
+        "end": { "$ref": "#/$defs/position" }
+      }
+    },
+    "object": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["language", "category", "kind", "name", "declarations"],
+      "properties": {
+        "language": { "$ref": "#/$defs/identifier" },
+        "category": { "enum": ["container", "type", "callable", "value", "execution_region", "extension"] },
+        "kind": { "$ref": "#/$defs/identifier" },
+        "name": { "type": ["string", "null"], "minLength": 1 },
+        "parentId": { "$ref": "#/$defs/id" },
+        "signature": { "type": "string", "minLength": 1 },
+        "origin": { "enum": ["source", "implicit", "external"], "default": "source" },
+        "declarations": { "type": "array", "items": { "$ref": "#/$defs/location" } },
+        "extensions": { "$ref": "#/$defs/extensions" }
+      },
+      "if": {
+        "required": ["origin"],
+        "properties": { "origin": { "enum": ["implicit", "external"] } }
+      },
+      "then": { "properties": { "declarations": { "maxItems": 0 } } },
+      "else": { "properties": { "declarations": { "minItems": 1 } } }
+    },
+    "relation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sourceId", "targetId", "kind"],
+      "properties": {
+        "sourceId": { "$ref": "#/$defs/id" },
+        "targetId": { "$ref": "#/$defs/id" },
+        "kind": { "enum": ["call", "reference", "structural"] },
+        "semantic": { "$ref": "#/$defs/qualified" },
+        "site": { "$ref": "#/$defs/location" },
+        "extensions": { "$ref": "#/$defs/extensions" }
+      },
+      "if": { "properties": { "kind": { "const": "structural" } } },
+      "then": { "required": ["semantic"], "properties": { "site": false } },
+      "else": { "required": ["site"] }
+    },
+    "issue": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["reason", "message"],
+      "properties": {
+        "reason": { "enum": ["unresolved", "ambiguous", "dynamic", "missing_context"] },
+        "message": { "type": "string", "minLength": 1 },
+        "sourceId": { "$ref": "#/$defs/id" },
+        "kind": { "enum": ["call", "reference"] },
+        "site": { "$ref": "#/$defs/location" }
+      },
+      "if": { "properties": { "reason": { "const": "missing_context" } } },
+      "else": { "required": ["sourceId", "kind", "site"] }
+    }
+  }
+}

@@ -1,0 +1,179 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "CodeGraph",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["objects", "relations", "issues"],
+  "properties": {
+    "objects": {
+      "type": "object",
+      "propertyNames": { "$ref": "#/$defs/id" },
+      "additionalProperties": { "$ref": "#/$defs/object" }
+    },
+    "relations": { "type": "array", "items": { "$ref": "#/$defs/relation" } },
+    "issues": { "type": "array", "items": { "$ref": "#/$defs/issue" } }
+  },
+  "$defs": {
+    "id": { "type": "string", "pattern": "\\S", "not": { "pattern": "\\u0000" } },
+    "identifier": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
+    "qualified": { "type": "string", "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$" },
+    "extensions": {
+      "type": "object",
+      "propertyNames": { "$ref": "#/$defs/qualified" }
+    },
+    "position": {
+      "description": "从 0 开始的行号与 UTF-16 列号。",
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 2,
+      "items": { "type": "integer", "minimum": 0 }
+    },
+    "relativePath": {
+      "type": "string",
+      "pattern": "^[^/\\\\]+(/[^/\\\\]+)*$",
+      "not": { "pattern": "^[A-Za-z]:|(^|/)\\.{1,2}(/|$)|\\u0000|^\\s*$" }
+    },
+    "range": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["start", "end"],
+      "properties": {
+        "start": { "$ref": "#/$defs/position" },
+        "end": { "$ref": "#/$defs/position" }
+      }
+    },
+    "location": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["file", "start", "end"],
+      "properties": {
+        "file": { "$ref": "#/$defs/relativePath" },
+        "start": { "$ref": "#/$defs/position" },
+        "end": { "$ref": "#/$defs/position" }
+      }
+    },
+    "declaration": {
+      "description": "start 和 end 定位声明名。extent 可选，覆盖同一文件内的完整声明及其实现。",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["file", "start", "end"],
+      "properties": {
+        "file": { "$ref": "#/$defs/relativePath" },
+        "start": { "$ref": "#/$defs/position" },
+        "end": { "$ref": "#/$defs/position" },
+        "extent": { "$ref": "#/$defs/range" }
+      }
+    },
+    "object": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["language", "category", "kind", "name", "declarations"],
+      "properties": {
+        "language": { "$ref": "#/$defs/identifier" },
+        "category": { "enum": ["container", "type", "callable", "value", "execution_region", "extension"] },
+        "kind": {
+          "$ref": "#/$defs/identifier",
+          "description": "语言种类可扩展。具名参数和局部变量分别使用 parameter 和 local_variable。"
+        },
+        "name": { "type": ["string", "null"], "minLength": 1 },
+        "parentId": { "$ref": "#/$defs/id" },
+        "signature": { "type": "string", "minLength": 1 },
+        "origin": { "enum": ["source", "implicit", "external"], "default": "source" },
+        "declarations": { "type": "array", "items": { "$ref": "#/$defs/declaration" } },
+        "extensions": { "$ref": "#/$defs/extensions" }
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": ["origin"],
+            "properties": { "origin": { "enum": ["implicit", "external"] } }
+          },
+          "then": { "properties": { "declarations": { "maxItems": 0 } } },
+          "else": { "properties": { "declarations": { "minItems": 1 } } }
+        },
+        {
+          "if": { "properties": { "kind": { "enum": ["parameter", "local_variable"] } } },
+          "then": { "required": ["parentId"], "properties": { "category": { "const": "value" } } }
+        }
+      ]
+    },
+    "relation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sourceId", "targetId", "kind"],
+      "properties": {
+        "sourceId": { "$ref": "#/$defs/id" },
+        "targetId": { "$ref": "#/$defs/id" },
+        "kind": { "enum": ["call", "reference", "structural"] },
+        "semantic": {
+          "$ref": "#/$defs/qualified",
+          "examples": ["code.has_type", "code.type_use", "code.reads", "code.implements", "rust.self_type"]
+        },
+        "receiverId": {
+          "$ref": "#/$defs/id",
+          "description": "调用点可绑定到的直接接收者。与调用方 sourceId、被调用方法 targetId 分开记录。"
+        },
+        "site": { "$ref": "#/$defs/location" },
+        "extensions": { "$ref": "#/$defs/extensions" }
+      },
+      "if": { "properties": { "kind": { "const": "structural" } } },
+      "then": { "required": ["semantic"], "properties": { "site": false } },
+      "else": { "required": ["site"] },
+      "dependentSchemas": {
+        "receiverId": { "properties": { "kind": { "const": "call" } } },
+        "semantic": {
+          "if": {
+            "properties": {
+              "semantic": {
+                "enum": ["code.has_type", "code.type_use", "code.reads", "code.writes",
+                         "code.implements", "code.extends", "code.overrides", "code.imports"]
+              }
+            }
+          },
+          "then": { "properties": { "kind": { "enum": ["reference", "structural"] } } }
+        }
+      }
+    },
+    "issue": {
+      "oneOf": [
+        { "$ref": "#/$defs/siteIssue" },
+        { "$ref": "#/$defs/projectIssue" }
+      ]
+    },
+    "siteIssue": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sourceId", "kind", "site", "reason", "message"],
+      "properties": {
+        "reason": { "enum": ["unresolved", "ambiguous", "dynamic", "missing_context"] },
+        "message": { "type": "string", "pattern": "\\S" },
+        "sourceId": { "$ref": "#/$defs/id" },
+        "kind": { "enum": ["call", "reference"] },
+        "site": { "$ref": "#/$defs/location" }
+      }
+    },
+    "projectIssue": {
+      "description": "描述一个项目或模块的分析缺口。尚无可用对象时允许省略 sourceId。",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["project", "stage", "coverage", "reason", "message"],
+      "properties": {
+        "project": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["root"],
+          "properties": {
+            "root": { "anyOf": [{ "const": "." }, { "$ref": "#/$defs/relativePath" }] },
+            "language": { "$ref": "#/$defs/identifier" },
+            "projectFile": { "$ref": "#/$defs/relativePath" }
+          }
+        },
+        "stage": { "enum": ["discovery", "environment", "model", "analysis"] },
+        "coverage": { "enum": ["none", "declarations", "partial"] },
+        "reason": { "enum": ["ambiguous", "missing_context"] },
+        "message": { "type": "string", "pattern": "\\S" },
+        "sourceId": { "$ref": "#/$defs/id" }
+      }
+    }
+  }
+}

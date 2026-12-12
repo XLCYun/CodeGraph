@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "projects": [
+    {
+      "root": "backend",
+      "language": "java",
+      "buildSystem": "maven",
+      "projectFile": "pom.xml",
+      "environment": { "jdkHome": "${JAVA_HOME}" }
+    },
+    { "root": "frontend", "language": "typescript", "projectFile": "tsconfig.json" },
+    { "root": "tools", "language": "python", "environment": { "interpreter": "${PYTHON_PATH}" } }
+  ]
+}

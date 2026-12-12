@@ -1,0 +1,4 @@
+{
+  "code": "invalid_configuration",
+  "message": "显式指定的配置文件不存在。"
+}

@@ -1,0 +1,43 @@
+{
+  "objects": {
+    "pkg": {"language": "go", "category": "container", "kind": "package", "name": "app", "declarations": [{"file": "store.go", "start": [0, 8], "end": [0, 11]}, {"file": "disk.go", "start": [0, 8], "end": [0, 11]}, {"file": "memory.go", "start": [0, 8], "end": [0, 11]}, {"file": "run.go", "start": [0, 8], "end": [0, 11]}]},
+    "store": {"language": "go", "category": "type", "kind": "interface", "name": "Store", "parentId": "pkg", "declarations": [{"file": "store.go", "start": [2, 5], "end": [2, 10], "extent": {"start": [2, 0], "end": [2, 30]}}]},
+    "storeSave": {"language": "go", "category": "callable", "kind": "interface_method", "name": "Save", "parentId": "store", "declarations": [{"file": "store.go", "start": [2, 22], "end": [2, 26]}]},
+    "disk": {"language": "go", "category": "type", "kind": "struct", "name": "Disk", "parentId": "pkg", "declarations": [{"file": "disk.go", "start": [2, 5], "end": [2, 9], "extent": {"start": [2, 0], "end": [2, 18]}}]},
+    "diskSave": {"language": "go", "category": "callable", "kind": "method", "name": "Save", "parentId": "disk", "extensions": {"go.receiver": "value"}, "declarations": [{"file": "disk.go", "start": [4, 12], "end": [4, 16], "extent": {"start": [4, 0], "end": [4, 21]}}]},
+    "memory": {"language": "go", "category": "type", "kind": "struct", "name": "Memory", "parentId": "pkg", "declarations": [{"file": "memory.go", "start": [2, 5], "end": [2, 11], "extent": {"start": [2, 0], "end": [2, 20]}}]},
+    "memorySave": {"language": "go", "category": "callable", "kind": "method", "name": "Save", "parentId": "memory", "extensions": {"go.receiver": "value"}, "declarations": [{"file": "memory.go", "start": [4, 14], "end": [4, 18], "extent": {"start": [4, 0], "end": [4, 23]}}]},
+    "run": {"language": "go", "category": "callable", "kind": "function", "name": "Run", "parentId": "pkg", "signature": "func Run(s Store)", "declarations": [{"file": "run.go", "start": [2, 5], "end": [2, 8], "extent": {"start": [2, 0], "end": [6, 1]}}]},
+    "s": {"language": "go", "category": "value", "kind": "parameter", "name": "s", "parentId": "run", "declarations": [{"file": "run.go", "start": [2, 9], "end": [2, 10]}]},
+    "local": {"language": "go", "category": "value", "kind": "local_variable", "name": "local", "parentId": "run", "declarations": [{"file": "run.go", "start": [4, 1], "end": [4, 6]}]},
+    "start": {"language": "go", "category": "callable", "kind": "function", "name": "Start", "parentId": "pkg", "declarations": [{"file": "run.go", "start": [8, 5], "end": [8, 10], "extent": {"start": [8, 0], "end": [14, 1]}}]},
+    "d": {"language": "go", "category": "value", "kind": "local_variable", "name": "d", "parentId": "start", "declarations": [{"file": "run.go", "start": [9, 1], "end": [9, 2]}]}
+  },
+  "relations": [
+    {"sourceId": "diskSave", "kind": "reference", "targetId": "disk", "semantic": "code.type_use", "site": {"file": "disk.go", "start": [4, 6], "end": [4, 10]}},
+    {"sourceId": "disk", "kind": "structural", "targetId": "store", "semantic": "code.implements"},
+    {"sourceId": "diskSave", "kind": "structural", "targetId": "storeSave", "semantic": "code.implements"},
+    {"sourceId": "memorySave", "kind": "reference", "targetId": "memory", "semantic": "code.type_use", "site": {"file": "memory.go", "start": [4, 6], "end": [4, 12]}},
+    {"sourceId": "memory", "kind": "structural", "targetId": "store", "semantic": "code.implements"},
+    {"sourceId": "memorySave", "kind": "structural", "targetId": "storeSave", "semantic": "code.implements"},
+    {"sourceId": "s", "kind": "reference", "targetId": "store", "semantic": "code.has_type", "site": {"file": "run.go", "start": [2, 11], "end": [2, 16]}},
+    {"sourceId": "run", "kind": "reference", "targetId": "s", "semantic": "code.reads", "site": {"file": "run.go", "start": [3, 1], "end": [3, 2]}},
+    {"sourceId": "run", "kind": "call", "targetId": "storeSave", "receiverId": "s", "site": {"file": "run.go", "start": [3, 3], "end": [3, 7]}},
+    {"sourceId": "run", "kind": "reference", "targetId": "s", "semantic": "code.reads", "site": {"file": "run.go", "start": [4, 10], "end": [4, 11]}},
+    {"sourceId": "local", "kind": "structural", "targetId": "store", "semantic": "code.has_type"},
+    {"sourceId": "run", "kind": "reference", "targetId": "local", "semantic": "code.reads", "site": {"file": "run.go", "start": [5, 1], "end": [5, 6]}},
+    {"sourceId": "run", "kind": "call", "targetId": "storeSave", "receiverId": "local", "site": {"file": "run.go", "start": [5, 7], "end": [5, 11]}},
+    {"sourceId": "d", "kind": "structural", "targetId": "disk", "semantic": "code.has_type"},
+    {"sourceId": "start", "kind": "reference", "targetId": "disk", "semantic": "code.type_use", "site": {"file": "run.go", "start": [9, 6], "end": [9, 10]}},
+    {"sourceId": "start", "kind": "reference", "targetId": "d", "semantic": "code.reads", "site": {"file": "run.go", "start": [10, 1], "end": [10, 2]}},
+    {"sourceId": "start", "kind": "call", "targetId": "diskSave", "receiverId": "d", "site": {"file": "run.go", "start": [10, 3], "end": [10, 7]}},
+    {"sourceId": "start", "kind": "call", "targetId": "run", "site": {"file": "run.go", "start": [11, 1], "end": [11, 4]}},
+    {"sourceId": "start", "kind": "reference", "targetId": "d", "semantic": "code.reads", "site": {"file": "run.go", "start": [11, 5], "end": [11, 6]}},
+    {"sourceId": "start", "kind": "call", "targetId": "run", "site": {"file": "run.go", "start": [12, 1], "end": [12, 4]}},
+    {"sourceId": "start", "kind": "reference", "targetId": "memory", "semantic": "code.type_use", "site": {"file": "run.go", "start": [12, 5], "end": [12, 11]}},
+    {"sourceId": "start", "kind": "reference", "targetId": "d", "semantic": "code.reads", "site": {"file": "run.go", "start": [13, 1], "end": [13, 2]}}
+  ],
+  "issues": [
+    {"sourceId": "start", "kind": "call", "site": {"file": "run.go", "start": [13, 3], "end": [13, 10]}, "reason": "unresolved", "message": "Disk 没有名为 Missing 的方法。"}
+  ]
+}
