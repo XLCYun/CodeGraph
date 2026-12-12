@@ -232,6 +232,45 @@ func Get() B { return B{} }
                                    if i.get("kind") == "call" and i["reason"] == "ambiguous"],
                                   [2, 3, 3, 6, 7, 10])
 
+    def test_implementation_requires_unambiguous_assignment_target(self):
+        self.module("package demo\nfunc Run() { x = Disk{} }\n")
+        (self.root / "model.go").write_text(
+            "package demo\ntype Store interface{Save()}\ntype Disk struct{}\n"
+            "func(Disk) Save(){}\nvar x Store\nvar x any\n")
+        for scope in ((), ("--file", "run.go")):
+            g = self.call("build", ".", "--offline", *scope)
+            self.assertFalse([r for r in g["relations"] if r.get("semantic") == "code.implements"])
+            self.assertIn("ambiguous", [i["reason"] for i in g["issues"]])
+
+    def test_ambiguous_type_inference_does_not_invent_bindings(self):
+        for model, body in [
+            ("type C interface{ A; B }", "x := c.Get(); x.Save(); c.Get().Save(); var _ Store = c.Get()"),
+            ("type C interface{ B; A }", "x := c.Get(); x.Save(); c.Get().Save(); var _ Store = c.Get()"),
+            ("type C struct{}; var xs []Disk; var xs []Mem", "for _, x := range xs { x.Save() }"),
+            ("type C struct{}; var v Disk; var v Mem", "x := Id(v); x.Save(); Id(v).Save()")
+        ]:
+            self.module("package demo\nfunc Run(c C) { " + body + " }\n")
+            (self.root / "model.go").write_text("""package demo
+type Store interface{ Save() }
+type Disk struct{}
+type Mem struct{}
+func(Disk) Save(){}
+func(Mem) Save(){}
+type A interface { Get() Disk }
+type B interface { Get() Mem }
+func Id[T any](v T) T { return v }
+""" + model + "\n")
+            for scope in ((), ("--file", "run.go")):
+                with self.subTest(model=model, scope=scope):
+                    g = self.call("build", ".", "--offline", *scope)
+                    ids = [k for k, o in g["objects"].items() if o["name"] == "x"]
+                    self.assertEqual(len(ids), 1)
+                    self.assertFalse([r for r in g["relations"] if (r["kind"] == "call"
+                                      and g["objects"][r["targetId"]]["name"] != "Id")
+                                      or r.get("semantic") == "code.implements"
+                                      or (r.get("semantic") == "code.has_type" and r["sourceId"] in ids)])
+                    self.assertIn("ambiguous", [i["reason"] for i in g["issues"]])
+
     def test_promoted_ambiguous_methods_cannot_prove_implementations(self):
         self.module("package demo\ntype Wrapped struct{ M }\n"
                     "func Run(w Wrapped) { w.Save(); var _ Target = w }\n")

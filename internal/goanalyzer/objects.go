@@ -27,6 +27,7 @@ type graph struct {
 	conflicts      map[types.Object]bool
 	fieldConflicts map[member]bool
 	uncertainTypes map[types.Object]bool
+	uncertainExpr  map[ast.Expr]bool
 	initializers   map[string]string
 	constructed    typeutil.Map
 	sourcePackages map[*types.Package]bool
@@ -40,6 +41,7 @@ func newGraph() *graph {
 		conflicts:      map[types.Object]bool{},
 		fieldConflicts: map[member]bool{},
 		uncertainTypes: map[types.Object]bool{},
+		uncertainExpr:  map[ast.Expr]bool{},
 		packages:       map[*types.Package]string{},
 		sourcePackages: map[*types.Package]bool{},
 		facts:          map[[3]string]bool{}, reported: map[string]bool{},
@@ -116,7 +118,14 @@ func (f *source) declare(name *ast.Ident, category, kind, parent string, extent 
 
 func (f *source) declareObject(obj types.Object, name *ast.Ident, category, kind, parent string, extent ast.Node) string {
 	if obj == nil {
-		return ""
+		// go/types can reject a redeclaration while still checking its
+		// body. Give the body an owner, but never a lookup target.
+		f.skip[name] = true
+		if category != "callable" {
+			return ""
+		}
+	} else if id := f.ids[obj]; id != "" {
+		return id
 	}
 	display := name.Name
 	if display == "_" {
@@ -127,11 +136,10 @@ func (f *source) declareObject(obj types.Object, name *ast.Ident, category, kind
 		}
 		display = ""
 	}
-	if id := f.ids[obj]; id != "" {
-		return id
-	}
 	id := f.add(category, kind, display, parent, "")
-	f.ids[obj] = id
+	if obj != nil {
+		f.ids[obj] = id
+	}
 	d := f.site(name)
 	if extent != nil && extent.End() >= name.End() && extent.Pos() <= name.Pos() {
 		r := f.span(extent)
@@ -221,6 +229,14 @@ func (g *graph) methodOwner(t types.Type, fallback string) (parent, kind, receiv
 	return parent, "method", receiver
 }
 
+// A short declaration can also assign to an existing variable. Preserve
+// those writes and suppress only names rejected by the type checker.
+func (f *source) skipRejectedName(expr ast.Expr) {
+	if name, ok := expr.(*ast.Ident); ok && f.info.Defs[name] == nil && f.info.Uses[name] == nil {
+		f.skip[name] = true
+	}
+}
+
 func (f *source) declarations() {
 	f.walk(func(n ast.Node, owner string) {
 		switch x := n.(type) {
@@ -228,19 +244,37 @@ func (f *source) declarations() {
 			if _, ok := f.owners[x]; !ok {
 				f.typeDecl(x, owner, x)
 			}
-		case *ast.ValueSpec:
+		case *ast.GenDecl:
 			// Package initializers share an implicit execution region. Keep the
 			// declared variables under the package, only reparent their RHS.
-			if owner == f.pkg && len(x.Values) > 0 && len(x.Names) > 0 {
-				if _, ok := f.info.Defs[x.Names[0]].(*types.Var); ok {
+			if owner != f.pkg || x.Tok != token.VAR {
+				return
+			}
+			for _, spec := range x.Specs {
+				for _, rhs := range spec.(*ast.ValueSpec).Values {
 					if f.initializers[f.pkg] == "" {
 						f.initializers[f.pkg] = f.add("execution_region", "package_initializer", "", f.pkg, "implicit")
 					}
-					for _, rhs := range x.Values {
-						f.owners[rhs] = f.initializers[f.pkg]
-					}
+					f.owners[rhs] = f.initializers[f.pkg]
 				}
 			}
+		case *ast.ValueSpec:
+			for _, name := range x.Names {
+				f.skipRejectedName(name)
+			}
+		case *ast.AssignStmt:
+			if x.Tok == token.DEFINE {
+				for _, lhs := range x.Lhs {
+					f.skipRejectedName(lhs)
+				}
+			}
+		case *ast.RangeStmt:
+			if x.Tok == token.DEFINE {
+				f.skipRejectedName(x.Key)
+				f.skipRejectedName(x.Value)
+			}
+		case *ast.LabeledStmt:
+			f.skipRejectedName(x.Label)
 		case *ast.FuncDecl:
 			parent, kind, recv := owner, "function", ""
 			if x.Recv != nil && len(x.Recv.List) > 0 {
@@ -269,6 +303,8 @@ func (f *source) declarations() {
 		case *ast.Field:
 			for _, name := range x.Names {
 				switch obj := f.info.Defs[name].(type) {
+				case nil:
+					f.skip[name] = true
 				case *types.Func:
 					f.owners[x] = f.declare(name, "callable", "interface_method", owner, x)
 				case *types.Var:

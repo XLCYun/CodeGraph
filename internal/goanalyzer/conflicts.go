@@ -94,90 +94,67 @@ func (g *graph) recordConflicts(pkg *types.Package, files []*ast.File, info *typ
 	}
 }
 
-// A new variable can have a unique declaration but a type inferred from
-// an ambiguous expression. Keep its identity and withhold that type.
-func (g *graph) checkInferences(files []*ast.File, info *types.Info) {
-	if info == nil || info.Uses == nil || len(g.conflicts) == 0 {
+// Go can infer a type from a declaration it picked during error recovery.
+// Only packages using a conflicted name need a second check. Hide those
+// uses and ask go/types which inferences survive, including generic calls,
+// range variables, tuples and package initializers in other files. Keep
+// all identities and source diagnostics from the original check.
+func (g *graph) checkInferences(path string, cfg types.Config, fset *token.FileSet, files []*ast.File, info *types.Info) {
+	clear(g.uncertainExpr)
+	if info == nil || info.Uses == nil {
 		return
 	}
-	initializers := map[types.Object]ast.Expr{}
-	for _, file := range files {
-		ast.Inspect(file, func(n ast.Node) bool {
-			var names []*ast.Ident
-			var values []ast.Expr
-			switch x := n.(type) {
-			case *ast.ValueSpec:
-				if x.Type != nil {
-					return true
-				}
-				names, values = x.Names, x.Values
-			case *ast.AssignStmt:
-				if x.Tok != token.DEFINE {
-					return true
-				}
-				for _, lhs := range x.Lhs {
-					names = append(names, ident(lhs))
-				}
-				values = x.Rhs
-			default:
-				return true
-			}
-			for i, name := range names {
-				if obj := info.Defs[name]; obj != nil && name.Name != "_" {
-					if len(values) == 1 {
-						initializers[obj] = values[0]
-					} else if len(names) == len(values) {
-						initializers[obj] = values[i]
-					}
-				}
-			}
-			return true
-		})
-	}
-	// Package initializers can depend on later files.
-	for changed := true; changed; {
-		changed = false
-		for obj, expr := range initializers {
-			if g.ambiguousExpr(info, expr) {
-				g.uncertainTypes[obj] = true
-				delete(initializers, obj)
-				changed = true
-			}
+	hidden := make(map[*ast.Ident]string)
+	for id, obj := range info.Uses {
+		if g.conflicts[origin(obj)] || g.uncertainTypes[origin(obj)] {
+			hidden[id] = id.Name
 		}
 	}
-}
+	for expr, sel := range info.Selections {
+		if g.checkSelection(sel).conflict {
+			hidden[expr.Sel] = expr.Sel.Name
+		}
+	}
+	if len(hidden) == 0 {
+		return
+	}
 
-// Follow only the part of the expression that supplies the receiver
-// type. An ambiguous argument does not change a known function's results.
-func (g *graph) ambiguousExpr(info *types.Info, expr ast.Expr) bool {
-	if len(g.conflicts) == 0 {
-		return false
-	}
-	for {
-		if name := ident(expr); name != nil {
-			obj := origin(info.Uses[name])
-			if g.conflicts[obj] || g.uncertainTypes[obj] {
-				return true
-			}
+	// This AST is private to the checker. An unspellable identifier cannot
+	// bind to a real object. Restore the original tokens before projection.
+	defer func() {
+		for id, name := range hidden {
+			id.Name = name
 		}
-		switch x := ast.Unparen(expr).(type) {
-		case *ast.CallExpr:
-			expr = x.Fun
-		case *ast.SelectorExpr:
-			if sel := info.Selections[x]; sel != nil && g.checkSelection(sel).conflict {
-				return true
-			}
-			expr = x.X
-		case *ast.IndexExpr:
-			expr = x.X
-		case *ast.IndexListExpr:
-			expr = x.X
-		case *ast.StarExpr:
-			expr = x.X
-		case *ast.UnaryExpr:
-			expr = x.X
-		default:
-			return false
+	}()
+	for id := range hidden {
+		id.Name = "?"
+		g.uncertainExpr[id] = true
+	}
+	proof := &types.Info{
+		Types: map[ast.Expr]types.TypeAndValue{}, Defs: map[*ast.Ident]types.Object{},
+		Uses: map[*ast.Ident]types.Object{},
+	}
+	cfg.Error = func(error) {}
+	_, _ = cfg.Check(path, fset, files, proof)
+	lostType := func(before, after types.Type) bool {
+		return !validType(after, true) && validType(before, true)
+	}
+	for name, obj := range info.Defs {
+		if obj == nil {
+			continue
+		}
+		if other := proof.Defs[name]; other == nil || lostType(obj.Type(), other.Type()) {
+			g.uncertainTypes[obj] = true
+		}
+	}
+	for expr, value := range info.Types {
+		if lostType(value.Type, proof.TypeOf(expr)) {
+			g.uncertainExpr[expr] = true
+		}
+	}
+	for id, obj := range info.Uses {
+		if other := proof.Uses[id]; other == nil || g.uncertainTypes[origin(obj)] {
+			g.uncertainExpr[id] = true
 		}
 	}
 }

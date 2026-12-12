@@ -12,6 +12,15 @@ import (
 
 func objectGraph(t *testing.T, sources map[string]string, files ...string) *contract.Graph {
 	t.Helper()
+	g := objectGraphWithDiagnostics(t, sources, files...)
+	if len(g.Issues) != 0 {
+		t.Fatalf("unexpected issues: %+v", g.Issues)
+	}
+	return g
+}
+
+func objectGraphWithDiagnostics(t *testing.T, sources map[string]string, files ...string) *contract.Graph {
+	t.Helper()
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -31,8 +40,8 @@ func objectGraph(t *testing.T, sources map[string]string, files ...string) *cont
 	if failure != nil {
 		t.Fatal(failure)
 	}
-	if !g.Check(root) || len(g.Issues) != 0 {
-		t.Fatalf("invalid graph or unexpected issues: %+v", g.Issues)
+	if !g.Check(root) {
+		t.Fatal("invalid graph")
 	}
 	return g
 }

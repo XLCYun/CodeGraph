@@ -147,6 +147,9 @@ func (f *source) bindings() {
 			if x.Tok == token.ASSIGN || x.Tok == token.DEFINE {
 				f.matchValues(x.Rhs, len(x.Lhs), nil, func(i int) types.Type {
 					lhs := x.Lhs[i]
+					if f.uncertainExpr[lhs] {
+						return nil
+					}
 					if x.Tok == token.DEFINE {
 						// Only reused variables have a pre-existing target type.
 						id, ok := lhs.(*ast.Ident)
@@ -214,9 +217,6 @@ func (f *source) checkContext(obj types.Object) {
 // Check the actual receiver, not the declaration selected during error
 // recovery. A conflicting embedding in M must not invalidate A.Save in A.
 func (f *source) selectorIssue(sel *ast.SelectorExpr) string {
-	if f.ambiguousExpr(f.info, sel.X) {
-		return "ambiguous"
-	}
 	if f.info.Uses[sel.Sel] == nil {
 		if pkg, ok := f.info.Uses[ident(sel.X)].(*types.PkgName); ok && (pkg.Imported() == nil || !pkg.Imported().Complete()) {
 			return "missing_context"
@@ -228,15 +228,14 @@ func (f *source) selectorIssue(sel *ast.SelectorExpr) string {
 		}
 		return ""
 	}
-	selection := f.info.Selections[sel]
-	if selection == nil {
-		return ""
+	var status bindingStatus
+	if selection := f.info.Selections[sel]; selection != nil {
+		status = f.checkSelection(selection)
+		if status.incomplete {
+			f.missingContext[f.currentPackage] = true
+		}
 	}
-	status := f.checkSelection(selection)
-	if status.incomplete {
-		f.missingContext[f.currentPackage] = true
-	}
-	if status.conflict {
+	if status.conflict || f.uncertainExpr[sel.X] || f.uncertainExpr[sel.Sel] {
 		return "ambiguous"
 	}
 	return ""
@@ -306,7 +305,7 @@ func (f *source) matchValues(exprs []ast.Expr, fixed int, rest types.Type, targe
 	var tuple *types.Tuple
 	for _, expr := range exprs {
 		if multi, ok := f.info.TypeOf(expr).(*types.Tuple); ok {
-			if len(exprs) != 1 || f.ambiguousExpr(f.info, expr) {
+			if len(exprs) != 1 || f.uncertainExpr[expr] {
 				return
 			}
 			tuple = multi
@@ -317,7 +316,7 @@ func (f *source) matchValues(exprs []ast.Expr, fixed int, rest types.Type, targe
 		return
 	}
 	for i := 0; i < count; i++ {
-		if tuple == nil && f.ambiguousExpr(f.info, exprs[i]) {
+		if tuple == nil && f.uncertainExpr[exprs[i]] {
 			continue
 		}
 		want := rest
@@ -361,7 +360,7 @@ func (f *source) call(owner string, c *ast.CallExpr) {
 		return
 	}
 	if f.info.Types[c.Fun].IsType() {
-		if len(c.Args) == 1 && !f.ambiguousExpr(f.info, c.Args[0]) {
+		if len(c.Args) == 1 && !f.uncertainExpr[c.Fun] && !f.uncertainExpr[c.Args[0]] {
 			f.implements(f.info.TypeOf(c.Args[0]), f.info.TypeOf(c.Fun))
 		}
 		return // A type conversion has no call target.
