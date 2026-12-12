@@ -1,0 +1,311 @@
+"""Exercise real CLI processes using the public v1 contracts and reference graph."""
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+from pathlib import Path
+
+from jsonschema import Draft202012Validator
+
+from test_contract import ROOT, read, unique_keys
+
+EXE = ".exe" if os.name == "nt" else ""
+
+
+class CLITest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if "CODEGRAPH_BIN" not in os.environ:
+            subprocess.run(["go", "run", "./tools/build"], cwd=ROOT, check=True,
+                           stdout=subprocess.DEVNULL)
+        cls.bin = Path(os.environ.get("CODEGRAPH_BIN", ROOT / "bin")).resolve()
+        cls.cli = cls.bin / ("codegraph" + EXE)
+        cls.errors = Draft202012Validator(read("schema/build-error.schema.json"))
+        cls.graphs = Draft202012Validator(read("schema/codegraph.schema.json"))
+
+    def setUp(self):
+        sandbox = tempfile.TemporaryDirectory()
+        self.addCleanup(sandbox.cleanup)
+        self.root = Path(sandbox.name).resolve()
+
+    def call(self, *args, status=0):
+        p = subprocess.run([self.cli, *args], cwd=self.root, capture_output=True,
+                           text=True, timeout=40)
+        self.assertEqual(p.returncode, status, p.stderr or p.stdout)
+        self.assertFalse(p.stdout if status else p.stderr)
+        data = json.loads(p.stderr if status else p.stdout, object_pairs_hook=unique_keys)
+        (self.errors if status else self.graphs).validate(data)
+        return data
+
+    def test_missing_root(self):
+        result = self.call("build", status=2)
+        self.assertEqual(result["code"], "invalid_request")
+
+    def test_config_relative_to_project(self):
+        app = self.root / "app"
+        app.mkdir()
+        (app / "go.mod").write_text("module example.org/demo\n\ngo 1.23.0\n")
+        for data in [None, {"version": 42}, {"projects": [{"root": "../oops"}]}]:
+            if data:
+                (app / "custom.json").write_text(json.dumps(data))
+            e = self.call("build", "app", "--config", "custom.json", status=2)
+            self.assertEqual(e["code"], "invalid_configuration")
+            self.assertNotIn(str(self.root), e["message"])
+
+    def sample(self, fixed=False, where="."):
+        project = self.root / where
+        project.mkdir(exist_ok=True)
+        doc = (ROOT / "examples/cross-file.md").read_text()
+        files = dict(re.findall(r"`([^\n`]+\.go)`\n\n```go\n(.*?)```", doc, re.S))
+        files["go.mod"] = re.search(r"```go\.mod\n(.*?)```", doc, re.S)[1]
+        expected = read("examples/graph.json")
+        if fixed:
+            files["run.go"] = files["run.go"].replace("d.Missing()", "d.Save()")
+            expected["issues"].clear()
+            expected["relations"].append(json.loads(re.search(r"```json\n(.*?)```", doc, re.S)[1]))
+        for file, content in files.items():
+            (project / file).write_text(content)
+        return expected
+
+    def assertGraph(self, actual, expected):
+        # Object IDs are opaque. Match declaration spans before comparing edges.
+        def key(obj):
+            return (obj["language"], obj["kind"], tuple(sorted(
+                (d["file"], tuple(d["start"]), tuple(d["end"])) for d in obj["declarations"])))
+
+        index = {key(v): k for k, v in expected["objects"].items()}
+        mapping = {k: index[key(v)] for k, v in actual["objects"].items()}
+        self.assertCountEqual(mapping.values(), expected["objects"].keys())
+        for k, obj in actual["objects"].items():
+            reference = expected["objects"][mapping[k]]
+            self.assertEqual(obj["name"], reference["name"])
+            self.assertEqual(obj["category"], reference["category"])
+            self.assertEqual(mapping[obj["parentId"]] if "parentId" in obj else None,
+                             reference.get("parentId"))
+            if "extensions" in reference:
+                self.assertEqual(obj.get("extensions"), reference["extensions"])
+            for d in reference["declarations"]:
+                self.assertTrue(any(d.items() <= a.items() for a in obj["declarations"]))
+        for item in actual["relations"] + actual["issues"]:
+            for field in ("sourceId", "targetId", "receiverId"):
+                if field in item:
+                    item[field] = mapping[item[field]]
+        self.assertCountEqual(actual["relations"], expected["relations"])
+        for graph in [actual, expected]:
+            for issue in graph["issues"]:
+                self.assertTrue(issue.pop("message").strip())
+        self.assertCountEqual(actual["issues"], expected["issues"])
+
+    def test_four_files(self):
+        expected = self.sample(fixed=True)
+        before = {p: p.read_bytes() for p in self.root.iterdir()}
+        self.assertGraph(self.call("build", ".", "--offline"), expected)
+        self.assertEqual(before, {p: p.read_bytes() for p in self.root.iterdir()})
+
+    def test_partial_result_in_configured_subdirectory(self):
+        expected = self.sample(where="lib")
+        config = {"projects": [{"root": "lib", "language": "go", "projectFile": "go.mod"}]}
+        (self.root / "custom.json").write_text(json.dumps(config))
+        for obj in expected["objects"].values():
+            for decl in obj["declarations"]:
+                decl["file"] = "lib/" + decl["file"]
+        for item in expected["relations"] + expected["issues"]:
+            if "site" in item:
+                item["site"]["file"] = "lib/" + item["site"]["file"]
+        self.assertGraph(self.call("build", ".", "--config", "custom.json"), expected)
+
+    def test_protocol(self):
+        request = {"protocol": 2, "projectRoot": str(self.root),
+                   "project": {"language": "go", "root": ".", "projectFile": "go.mod"}}
+        proc = subprocess.run([self.bin / ("codegraph-go" + EXE)], input=json.dumps(request),
+                              text=True, capture_output=True, timeout=10)
+        self.assertEqual(proc.returncode, 2)
+        self.assertFalse(proc.stdout)
+        self.assertEqual(json.loads(proc.stderr)["code"], "invalid_request")
+
+    def test_untrusted_executable_next_to_cli(self):
+        self.sample()
+        isolated = self.root / self.cli.name
+        shutil.copy(self.cli, isolated)
+        fake = self.root / ("codegraph-go" + EXE)
+        fake.write_text("#!/bin/sh\necho ran > executed\n")
+        fake.chmod(0o755)
+        self.cli = isolated
+        error = self.call("build", ".", "--offline", status=1)
+        self.assertFalse((self.root / "executed").exists())
+        self.assertEqual(error["code"], "analysis_failed")
+
+    def module(self, source):
+        (self.root / "go.mod").write_text("module example.org/demo\n\ngo 1.23.0\n")
+        (self.root / "run.go").write_text(source, encoding="utf-8")
+
+    def test_cross_package_alias_and_unicode(self):
+        prefix = '\t_ = "😀汉"; right.'
+        self.module('package demo\nimport left "example.org/demo/one"\n'
+                    'import right "example.org/demo/two"\nfunc Run() {\n'
+                    '\tleft.Save()\n//line renamed.go:88\n' + prefix + 'Save()\n}\n')
+        for sub in ("one", "two"):
+            folder = self.root / sub
+            folder.mkdir()
+            (folder / "save.go").write_text("package target\nfunc Save() {}\n")
+        graph = self.call("build", ".", "--offline")
+        self.assertEqual(graph["issues"], [])
+        calls = [r for r in graph["relations"] if r["kind"] == "call"]
+        result = [(r["site"]["file"], r["site"]["start"],
+                   graph["objects"][r["targetId"]]["declarations"][0]["file"]) for r in calls]
+        self.assertCountEqual(result, [("run.go", [4, 6], "one/save.go"),
+                                      ("run.go", [6, len(prefix.encode("utf-16-le")) // 2],
+                                       "two/save.go")])
+
+    def test_dynamic_call_and_conversion(self):
+        self.module("package demo\ntype Amount int\nfunc Save() {}\n"
+                    "func Run() { _ = Amount(1); callback := Save; callback() }\n")
+        graph = self.call("build", ".", "--offline")
+        self.assertFalse([r for r in graph["relations"] if r["kind"] == "call"])
+        self.assertEqual([i["reason"] for i in graph["issues"]], ["dynamic"])
+
+    def test_pointer_only_implementation(self):
+        self.module("package demo\ntype Store interface { Save() }\ntype Disk struct{}\n"
+                    "func (*Disk) Save() {}\nfunc Run(s Store) {s.Save()}\n"
+                    "func Start() {d := Disk{}; d.Save(); Run(&d)}\n")
+        graph = self.call("build", ".", "--offline")
+        self.assertEqual(graph["issues"], [])
+        self.assertFalse([r for r in graph["relations"] if r.get("semantic") == "code.implements"
+                          and graph["objects"][r["sourceId"]]["name"] == "Disk"])
+        self.assertCountEqual([graph["objects"][r["targetId"]]["kind"]
+                               for r in graph["relations"] if r["kind"] == "call"],
+                              ["function", "method", "interface_method"])
+
+    def test_ambiguous_selector(self):
+        self.module("package demo\ntype X struct{}\ntype Y struct{}\n"
+                    "func (X) Save() {}\nfunc (Y) Save() {}\n"
+                    "type Both struct{X; Y}\nfunc Run(b Both) { b.Save() }\n")
+        graph = self.call("build", ".", "--offline")
+        self.assertFalse([r for r in graph["relations"] if r["kind"] == "call"])
+        self.assertEqual([i["reason"] for i in graph["issues"]], ["ambiguous"])
+
+    def test_dependency_unavailable(self):
+        self.module('package demo\nimport m "example.invalid/absent"\n'
+                    'func Save() {}\nfunc Run() {Save(); m.Load()}\n')
+        graph = self.call("build", ".", "--offline")
+        self.assertEqual([graph["objects"][r["targetId"]]["name"]
+                          for r in graph["relations"] if r["kind"] == "call"], ["Save"])
+        self.assertFalse([r for r in graph["relations"] if r.get("semantic") == "code.imports"])
+        self.assertIn(("call", "missing_context"), [(i.get("kind"), i["reason"])
+                                                    for i in graph["issues"]])
+        self.assertIn("partial", [i.get("coverage") for i in graph["issues"]])
+        self.assertFalse((self.root / "go.sum").exists())
+
+    def test_sdk_is_not_downloaded(self):
+        self.module("package demo\nfunc Run() {}\n")
+        (self.root / "go.mod").write_text("module example.org/demo\n\ngo 1.999.0\n")
+        err = self.call("build", ".", "--offline", status=1)
+        self.assertEqual(err["code"], "analysis_failed")
+
+    def test_no_sdk_or_wrong_sdk(self):
+        self.sample()
+        with patch.dict(os.environ, {"PATH": ""}):
+            error = self.call("build", ".", "--offline", status=1)
+            self.assertEqual(error["code"], "analysis_failed")
+        config = {"projects": [{"root": ".", "environment": {"goRoot": "."}}]}
+        (self.root / "codegraph.json").write_text(json.dumps(config))
+        err = self.call("build", ".", "--offline", status=1)
+        self.assertIn("goRoot", err["message"])
+
+    def test_offline_without_pack(self):
+        self.sample()
+        isolated = self.root / self.cli.name
+        shutil.copy(self.cli, isolated)
+        self.cli = isolated
+        with patch.dict(os.environ, {k: str(self.root) for k in ("HOME", "XDG_CACHE_HOME", "LocalAppData")}):
+            e = self.call("build", ".", "--offline", status=1)
+        self.assertEqual(e["code"], "analysis_failed")
+        self.assertIn("codegraph-go", e["message"])
+
+    def test_invalid_config_cannot_select_executable(self):
+        self.sample()
+        for data in ('{"version": 1, "version": 1}',
+                     '{"projects": [{"root": ".", "environment": {"url": "x"}}]}',
+                     '{"projects": [{"root": ".", "language": "rust"}]}'):
+            (self.root / "codegraph.json").write_text(data)
+            result = self.call("build", ".", "--offline", status=2)
+            self.assertEqual(result["code"], "invalid_configuration")
+
+    def test_shadowing_generics_and_nested_callers(self):
+        self.module("package demo\ntype Box[T any] struct{Value T}\n"
+                    "func (b Box[T]) Save() {}\n"
+                    "func Run(b Box[int]) {\n"
+                    " b.Save()\n"
+                    " func() { b := Box[string]{}; b.Save() }()\n"
+                    " b.Save()\n}\n")
+        graph = self.call("build", ".", "--offline")
+        self.assertEqual(graph["issues"], [])
+        objects = graph["objects"]
+        calls = [r for r in graph["relations"] if r["kind"] == "call"
+                 and objects[r["targetId"]]["name"] == "Save"]
+        self.assertEqual(len({c["targetId"] for c in calls}), 1)
+        self.assertCountEqual([(objects[c["sourceId"]]["kind"], objects[c["receiverId"]]["kind"])
+                               for c in calls], [("function", "parameter")] * 2
+                              + [("function_literal", "local_variable")])
+
+    def test_workspace_requires_explicit_module(self):
+        self.module("package demo\nfunc Run() {}\n")
+        (self.root / "go.work").write_text("go 1.23.0\nuse .\n")
+        err = self.call("build", ".", "--offline", status=1)
+        self.assertIn("go.work", err["message"])
+        (self.root / "codegraph.json").write_text('{"projects":[{"root":".","projectFile":"go.mod"}]}')
+        self.assertFalse(self.call("build", ".", "--offline")["issues"])
+
+    def test_offline_with_real_archived_pack(self):
+        import hashlib
+        import sys
+        import tarfile
+        import zipfile
+
+        expected = self.sample(fixed=True)
+        goos, arch, build_cache = subprocess.check_output(
+            ["go", "env", "GOHOSTOS", "GOHOSTARCH", "GOCACHE"], text=True
+        ).splitlines()
+        platform = f"{goos}_{arch}"
+        asset = f"codegraph-go_0.1.0_{platform}" + (".zip" if EXE else ".tar.gz")
+        archive = ROOT / "dist" / asset
+        name = "codegraph-go" + EXE
+        if EXE:
+            with zipfile.ZipFile(archive) as z:
+                payload = z.read(name)
+        else:
+            with tarfile.open(archive) as z:
+                payload = z.extractfile(name).read()
+        self.assertEqual(payload, (self.bin / name).read_bytes())
+        cache = self.root / "Library/Caches" if sys.platform == "darwin" else self.root
+        program = (cache / "codegraph/analyzers/go/0.1.0" / platform
+                   / hashlib.sha256(payload).hexdigest() / name)
+        program.parent.mkdir(parents=True)
+        program.write_bytes(payload)
+        program.chmod(0o700)
+        isolated = self.root / self.cli.name
+        shutil.copy(self.cli, isolated)
+        self.cli = isolated
+        env = {k: str(self.root) for k in ("HOME", "XDG_CACHE_HOME", "LocalAppData")}
+        with patch.dict(os.environ, {**env, "GOCACHE": build_cache}):
+            self.assertGraph(self.call("build", ".", "--offline"), expected)
+
+    def test_package_initializer_and_unknown_reference(self):
+        self.module("package demo\nfunc Count() int {return 1}\nvar value = Count()\n"
+                    "func Run() { _ = missing }\n")
+        graph = self.call("build", ".", "--offline")
+        obj = graph["objects"]
+        call, = [r for r in graph["relations"] if r["kind"] == "call"]
+        self.assertEqual(obj[call["targetId"]]["name"], "Count")
+        self.assertEqual(obj[call["sourceId"]]["kind"], "package_initializer")
+        issue, = graph["issues"]
+        self.assertEqual((issue["reason"], issue["kind"]), ("unresolved", "reference"))
+        self.assertEqual(issue["site"]["start"], [3, 17])
+
+
+if __name__ == "__main__":
+    unittest.main()
