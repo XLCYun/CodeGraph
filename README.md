@@ -2,7 +2,24 @@
 
 CodeGraph 把一份固定的项目源码构建成一张静态代码图。图中保留参数和局部变量的声明、可确定的静态类型、已知的类型实现关系，以及每个调用点的绑定结果或未解析原因。
 
-**当前进度**　仓库已有接口草案和预期结果。Go 前端已在 Kubernetes 中做过局部验证，CodeGraph 分析器尚未实现。下一步是从[四个 Go 文件](examples/cross-file.md)生成并验证第一张图。详见[开发顺序与验收条件](docs/development-plan.md)。
+**当前可运行版本**　统一 CLI 已能调起独立的 Go 分析器，分析一个 `go.mod` 下的普通 Go 包。四文件样例和跨包绑定已有实测。工作区、多项目、全量 Kubernetes 构图和公开发布仍在[开发计划](docs/development-plan.md)中。
+
+## 快速开始
+
+在仓库根目录使用本机 Go SDK 构建。当前验证环境为 macOS ARM64、Go 1.23.8。首次构建 CodeGraph 需要取得本仓库的 Go 依赖。
+
+```sh
+go run ./tools/build
+bin/codegraph build . --offline > graph.json
+```
+
+第二条命令分析 CodeGraph 自己。将 `.` 改为目标 Go 项目目录即可分析另一个模块。调用方只需要执行 `codegraph`，将同次构建的 `codegraph-go` 保留在它旁边。语言支持包尚未发布到 GitHub Releases。目标项目的 Go SDK 和依赖由使用者提供。
+
+```sh
+bin/codegraph build ./demo --config ci.json --offline > demo-graph.json
+```
+
+`ci.json` 相对 `./demo` 解析。省略时先找项目根下的 `codegraph.json`，再自动检查根目录的 `go.mod`。成功时 stdout 是一张图，非零退出时 stderr 是一份错误 JSON。使用方先检查退出码，再检查成功结果中的 `issues`。配置示例、支持范围和下载策略见[统一入口](docs/cli.md)。
 
 ## 对外接口 · v1 草案
 
@@ -10,7 +27,7 @@ CodeGraph 把一份固定的项目源码构建成一张静态代码图。图中�
 build({ projectRoot, configPath? }) → CodeGraph
 ```
 
-只需指定项目根目录。构建期间源码、配置和依赖保持不变。成功只返回一张图，整体失败时报告 `BuildError`。接口不规定 CLI、HTTP 或 SDK，也不要求运行查询服务。
+只需指定项目根目录。构建期间源码、配置和依赖保持不变。成功只返回一张图，整体失败时报告 `BuildError`。四份数据契约与调用方式独立。当前提供 CLI，查询由使用方在图上完成。
 
 | 契约 | 用途 | 样例 |
 | --- | --- | --- |
@@ -58,10 +75,14 @@ func Run(s Store) {
 - [接口约定](docs/contract.md)说明项目发现、对象身份、关系方向、源码范围、分析缺口和失败行为。
 - [术语表](GLOSSARY.md)和[跨文件示例](examples/cross-file.md)说明如何从同一张图追踪声明、类型和引用。
 - [提案 01](proposals/01-object-relation/README.md)保留了最初的跨语言设计和[九门语言示例](proposals/01-object-relation/examples.md)。当前契约以本页链接的四份 Schema 和接口约定为准。
-- [Go 分析器提案](proposals/go-analyzer/README.md)包含[架构图](proposals/go-analyzer/architecture.png)、[配置草案](proposals/go-analyzer/configuration-v2.schema.json)、[Kubernetes 验收基准](proposals/go-analyzer/kubernetes.md)和[版本与分发方案](proposals/go-analyzer/distribution.md)。方案待评审。
+- [Go 分析器提案](proposals/go-analyzer/README.md)包含[架构图](proposals/go-analyzer/architecture.png)、[配置草案](proposals/go-analyzer/configuration-v2.schema.json)、[Kubernetes 验收基准](proposals/go-analyzer/kubernetes.md)和[版本与分发方案](proposals/go-analyzer/distribution.md)。当前支持范围以[统一入口](docs/cli.md)为准。
 
-以下命令用 Python 检查 v1 Schema、已有 JSON 样例和跨对象约束。它只读取样例，不运行 Go 分析器。
+以下命令检查子进程、安装器、v1 契约和真实 CLI 构图。CLI 测试会先构建两个配套程序。
 
 ```sh
-uv run --with jsonschema python tests/test_contract.py
+go test ./...
+go vet ./...
+uv run --with jsonschema python -m unittest discover -s tests -v
 ```
+
+只检查 Schema 和文档样例时可以单独运行 `uv run --with jsonschema python tests/test_contract.py`。

@@ -62,6 +62,15 @@ func Start() {
 }
 ```
 
+## 运行对照测试
+
+在 CodeGraph 仓库根目录执行。测试直接从本页提取源码，分别写入两个临时目录，启动真实 CLI 和 Go 分析器。原样例通过显式配置选择子目录，修正版使用自动发现。两者都按声明位置匹配对象，再逐条核对关系和问题。
+
+```sh
+uv run --with jsonschema python tests/test_cli.py -v \
+  CLITest.test_partial_result_in_configured_subdirectory CLITest.test_four_files
+```
+
 ## 两次独立构建的预期结果
 
 准备两份输入，一份保留原样例，另一份只把 `d.Missing()` 换成 `d.Save()`。每次构建期间源码保持不变。
