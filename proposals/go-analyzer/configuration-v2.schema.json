@@ -1,0 +1,79 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "CodeGraph Configuration v2 (proposal)",
+  "description": "仅验证显式的 v2 配置。省略 version 或使用 1 时仍由 v1 Schema 验证。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version"],
+  "properties": {
+    "$schema": { "type": "string", "pattern": "\\S" },
+    "version": { "const": 2 },
+    "projects": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": { "$ref": "#/$defs/project" }
+    }
+  },
+  "$defs": {
+    "id": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
+    "path": {
+      "type": "string",
+      "pattern": "^[^/\\\\]+(/[^/\\\\]+)*$",
+      "not": { "pattern": "^[A-Za-z]:|(^|/)\\.{1,2}(/|$)|\\u0000|^\\s*$" }
+    },
+    "envPath": { "type": "string", "pattern": "\\S", "not": { "pattern": "\\u0000" } },
+    "project": {
+      "type": "object",
+      "required": ["root"],
+      "additionalProperties": false,
+      "properties": {
+        "root": { "anyOf": [{ "const": "." }, { "$ref": "#/$defs/path" }] },
+        "language": { "$ref": "#/$defs/id" },
+        "buildSystem": { "$ref": "#/$defs/id" },
+        "projectFile": { "$ref": "#/$defs/path" },
+        "environment": {
+          "type": "object",
+          "propertyNames": { "pattern": "^[a-z][a-zA-Z0-9]*$" },
+          "additionalProperties": { "$ref": "#/$defs/envPath" }
+        },
+        "options": { "type": "object" }
+      },
+      "if": { "required": ["language"], "properties": { "language": { "const": "go" } } },
+      "then": {
+        "properties": {
+          "buildSystem": { "const": "go" },
+          "projectFile": { "enum": ["go.mod", "go.work"] },
+          "environment": { "$ref": "#/$defs/goEnvironment" },
+          "options": { "$ref": "#/$defs/goOptions" }
+        }
+      },
+      "else": { "properties": { "options": false } }
+    },
+    "goEnvironment": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "goRoot": { "$ref": "#/$defs/envPath" },
+        "goModCache": { "$ref": "#/$defs/envPath" }
+      }
+    },
+    "goOptions": {
+      "type": "object",
+      "additionalProperties": false,
+      "dependentRequired": { "goos": ["goarch"], "goarch": ["goos"] },
+      "properties": {
+        "goos": { "type": "string", "pattern": "^[a-z][a-z0-9]*$" },
+        "goarch": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_]*$" },
+        "buildTags": {
+          "type": "array",
+          "items": { "type": "string", "pattern": "^[A-Za-z0-9_.]+$" },
+          "uniqueItems": true, "default": []
+        },
+        "includeTests": { "type": "boolean", "default": false },
+        "cgo": { "type": "boolean" },
+        "dependencyMode": { "enum": ["auto", "vendor", "readonly"], "default": "auto" }
+      }
+    }
+  }
+}

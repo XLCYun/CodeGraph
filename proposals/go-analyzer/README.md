@@ -1,10 +1,116 @@
 # Go 分析器提案
 
-**待评审。建议用 Go 编写第一个语言适配器，先让一个真实的 Go module 生成与[现有样例图](../../examples/graph.json)语义一致的结果。** 随后验证跨包、跨模块和依赖缺失的情况。公共核心的实现语言和交付方式仍可独立决定。
+**待评审。** 建议用 Go 编写可独立下载的分析器。它按项目的真实构建条件加载包，在同一批语法树上识别声明、类型和引用。公共核心校验配置、调度适配器和合并结果。调用方仍只使用 `build({ projectRoot, configPath? })`，一次得到一张图或一个 `BuildError`。
 
-沿用 [v1 接口约定](../../docs/contract.md)。调用方只发起一次 `build({ projectRoot, configPath? })`，得到一张图或一个 `BuildError`。本提案不修改四份 Schema。
+![安装时从 GitHub Releases 获取支持包，构图时由核心调度本地 Go 适配器加载项目、解析静态绑定并合并图](architecture.png)
 
-## 1. 第一张图要回答的问题
+[配置 Schema 草案](configuration-v2.schema.json) · [Kubernetes 覆盖基准](kubernetes.md) · [Go 版本和 GitHub 下载方案](distribution.md)
+
+两项判断来自实际验证。在 Kubernetes 中，只扫描根模块会漏掉 4,823 个普通 Go 文件。另一次只加载 18 个项目包的验证中，Go 前端能把抽查的三个同名 `Get()` 分别绑定到三个接口的声明。因此要分别验收项目范围与绑定目标。
+
+为支持各语言独立下载，建议将原先的进程内调用调整为本地子进程。核心交给分析器一个已选定的项目入口和有效配置，收到局部图及诊断后合并。内部实现可以先用 Go 函数验证，发布包再封装进程入口，无需常驻语言服务器。
+
+## 1. 一个项目可以有几个仓库
+
+**一个 GoLand Project 可以同时管理多个 Git 仓库。** [Content Root](https://www.jetbrains.com/help/go/configuring-content-roots.html) 决定 IDE 展示和索引哪些目录，[Directory Mappings](https://www.jetbrains.com/help/go/settings-version-control-directory-mappings.html) 把目录映射到 Git 等版本控制系统。Go 用另外一套规则决定哪些文件参与构建、哪些包可以导入。
+
+| 层级 | 决定什么 | CodeGraph 如何使用 |
+| --- | --- | --- |
+| Project / Content Root | 开发者在 IDE 里一起打开的目录 | `projectRoot` 是一次分析的路径基准，`projects[]` 选择项目入口。无需解析 `.idea`。 |
+| Git repository | 文件的版本和历史 | 允许零个或多个 Git 根。构图期间固定各目录的源码，不读取分支来猜依赖。 |
+| Workspace · `go.work` | [多个主模块一起解析依赖](https://go.dev/ref/mod#workspaces)，包括 `use` 和工作区级 `replace` | 在同一构建配置下将入选的成员一起加载。 |
+| Module · `go.mod` | 模块路径、Go 版本、依赖要求及替换 | 一个仓库可以有多个模块。工作区和模块都是项目加载的输入。 |
+| Package | 参与同一包编译的文件和作用域 | 以加载器返回的包身份建 `package` 对象，跨文件共用 ID。 |
+
+例如把两个仓库放在一个共同目录下，`go.work` 中有 `use ./app` 和 `use ./storage`。
+
+```text
+workspace/                  ← projectRoot
+├── codegraph.json
+├── go.work
+├── app/                    ← 仓库 A，含 go.mod
+│   └── main.go
+└── storage/                ← 仓库 B，含 go.mod
+    └── disk.go
+```
+
+选择 `go.work` 后，`app` 中已绑定的 `storage.Open` 可直接指向仓库 B 的声明。只把两个仓库同时打开并不会建立导入关系。如果没有工作区，显式列出两个 `go.mod` 时分别按各自的依赖图分析。即使两个模块都在磁盘上，也不自动将一个替换为另一个。
+
+沿用 [v1 的路径约定](../../docs/contract.md)。多仓库分析需指定可包含所有源码入口的公共根。解析符号链接后越界的显式入口报 `invalid_configuration`。工作区中超出范围的成员不作为项目源码，按外部依赖处理。无法在允许的范围内还原工作区时报告缺口，不改写 `go.work`。首版不增加远程仓库清单、克隆操作或跨盘路径映射。
+
+## 2. 配置只增加影响分析结果的选项
+
+现有 [Configuration v1](../../schema/configuration.schema.json) 能表达自动发现、项目路径和环境路径，但 `additionalProperties: false` 会拒绝新增的 `options`。建议引入显式 [Configuration v2 候选](configuration-v2.schema.json)。未写版本、`{}` 或 `version: 1` 继续使用 v1。其余三份 Schema 不变。**候选文件只用于评审，以下示例需用 v2 Schema 校验。**
+
+下面的配置可描述 [Kubernetes 基准](kubernetes.md) 的目标环境。`GO_SDK_HOME` 是调用者提供的本地 SDK 目录变量，机器已有合适 SDK 时可省略整段 `environment`。
+
+```json
+{
+  "version": 2,
+  "projects": [{
+    "root": ".",
+    "language": "go",
+    "projectFile": "go.work",
+    "environment": { "goRoot": "${GO_SDK_HOME}" },
+    "options": {
+      "goos": "linux",
+      "goarch": "amd64",
+      "buildTags": [],
+      "includeTests": false,
+      "cgo": false,
+      "dependencyMode": "vendor"
+    }
+  }]
+}
+```
+
+| `projects[]` 中的字段 | 建议规则 |
+| --- | --- |
+| `root`、`language`、`projectFile` | 保留现有入口。Go 的入口为目录下的 `go.work` 或 `go.mod`。使用 `options` 时必须明确 `language: "go"`。如需填写 `buildSystem`，值为 `go`。 |
+| `environment.goRoot`、`environment.goModCache` | 指向已有 SDK 根目录与模块缓存。实际使用前校验路径和工具来源。失效的显式设置不能被本机默认值覆盖。 |
+| `options.goos`、`goarch` | 同时提供或同时省略，省略时读取目标环境。适配器再校验 SDK 支持的平台组合。 |
+| `options.buildTags` | 额外构建标签，默认 `[]`。只允许独立标签，拒绝注入命令行参数。 |
+| `options.includeTests` | 默认 `false`。启用时区分普通包、带内部测试的变体和外部测试包。剔除生成的测试入口，同一普通声明不得重复计数。 |
+| `options.cgo` | 省略时按有效工具环境判断。显式 `false` 才有意选择无 cgo 的变体。缺少所需 cgo 上下文时报告缺口。 |
+| `options.dependencyMode` | 默认 `auto`，遵循 Go 的 vendor 选择规则。`vendor` 强制使用已有 vendor，`readonly` 使用已有模块缓存并禁用 vendor。 |
+
+`options` 按语言分派到闭合的子 Schema，今后其他语言可添加自己的验证规则。仅凭 `projectFile` 识别出 Go 时，也要在发现后校验 Go 的环境键和组合。Schema 只检查结构，适配器检查路径、SDK、构建条件和实际能力。尚未实现测试变体或 cgo 时，明确报告请求的范围缺失。
+
+不把下载 URL、可执行命令、任意 `GOFLAGS` 或语言包版本放进源码仓库的配置。发布与安装方单独维护[版本及校验信息](distribution.md)。
+
+## 3. AST 和语义分析如何协作
+
+一次构图可包含多个独立项目。**同一个工作区或独立模块、同一套有效构建配置下的项目包放在同一次 `packages.Load` 中**，共享类型身份。Go 适配器完成前端分析，再把结果交给核心。
+
+| 步骤 | 使用的包 | 实施方法 |
+| --- | --- | --- |
+| 识别入口 | [`golang.org/x/mod/modfile`](https://pkg.go.dev/golang.org/x/mod/modfile) | `ParseWork` 读取 `use`，`Parse` 读取模块声明。自动发现优先展开工作区，成员去重，再处理独立模块。跳过 `.git`、`vendor` 和缓存。显式入口优先，配置冲突报错。 |
+| 确定文件与依赖 | [`golang.org/x/tools/go/packages`](https://pkg.go.dev/golang.org/x/tools/go/packages#Load) | 设置 `Dir`、受控 `Env`、`BuildFlags`、`Tests` 和 `Mode: packages.LoadSyntax \| packages.NeedModule`。工作区显式设置 `GOWORK`，展开每个成员的包模式。独立模块用 `GOWORK=off`。让 Go 解析依赖及构建标签。 |
+| 遍历 AST | [`go/ast`](https://pkg.go.dev/go/ast)、[`go/token`](https://pkg.go.dev/go/token) | 从 `Package.Syntax` 遍历节点，按 `Fset` 找原文件。第一遍登记声明、所属对象和范围，第二遍识别 `CallExpr`、`SelectorExpr`、赋值和读写位置。正常路径复用加载器的树。 |
+| 确认静态绑定 | [`go/types`](https://pkg.go.dev/go/types#Info) | 在同一批节点上查 `Package.TypesInfo`。`Defs / Uses` 确定符号，`Selections` 解析字段和方法，`Types / Instances` 区分转换和泛型，`Implicits` 补充隐式声明。 |
+| 输出图 | Go 适配器 + 公共核心 | 适配器交付对象、关系和问题。核心统一转换局部 ID，重映射归属、两端、接收者和问题来源，校验图内 ID、范围与重复关系。 |
+
+只有加载器无法提供可用语法树、且已知文件确属当前构建时，才用 [`go/parser.ParseFile`](https://pkg.go.dev/go/parser#ParseFile) 恢复可信声明。不能把新树的节点拿去查旧树的 `TypesInfo`。单独解析成功也不能证明跨包绑定。
+
+例如 `app` 与 `storage` 要分别传入 `./app/...` 和 `./storage/...`。仅跑工作区根的 `./...` 会遗漏嵌套模块。依赖提供类型信息，入图范围外的已确认对象按需登记为 `external`。不同加载批次的 `types.Object` 和 `types.Type` 不可混用，不能按名称或路径拼接类型身份。
+
+### 从符号到对象
+
+第一遍登记所有项目包和声明，第二遍再连边。两遍共享同一批 `go/ast` 语法树和 [`go/types.Info`](https://pkg.go.dev/go/types#Info)。语法树给出所属函数和表达式形态，`Defs`、`Uses`、`Implicits`、`Selections` 和类型信息决定声明及引用的身份。
+
+| `category` | 建议的 Go `kind` | 归属与身份 |
+| --- | --- | --- |
+| `container` | `package` | 同一包内多个 `package` 声明共用 ID。文件保留在位置中。 |
+| `type` | `struct`、`interface`、`defined_type`、`type_alias`、`type_parameter` | 具名类型按声明登记。保留别名声明，检查类型是否相同时遵循 Go 规则。 |
+| `callable` | `function`、`method`、`interface_method`、`function_literal` | 方法归声明它的类型，匿名函数归外层对象。嵌套调用归最内层执行者。 |
+| `value` | `variable`、`constant`、`field`、`parameter`、`local_variable` | 具名接收者和具名结果也按参数保留。`_` 不引入可引用的变量。 |
+| `execution_region` | `package_initializer` | 包级变量初始化中的调用要有来源。显式 `func init()` 各自作为函数登记。 |
+
+同一批次内用 `types.Object` 对照声明和使用。`x, err := f()` 中，已有的 `err` 可能只是被写入，内层作用域的同名 `err` 也可能是新对象，按绑定区分。实例化方法通过 [`Func.Origin()`](https://pkg.go.dev/go/types#Func.Origin) 回到原声明。包、匿名函数和初始化区域按已加载的包与对应语法节点登记。对 `int`、`len` 等实际绑定到预声明对象的引用，建议按需登记外部类型或内置函数。遇到同名遮蔽仍以实际绑定为准。
+
+位置取 [`PositionFor(pos, false)`](https://pkg.go.dev/go/token#FileSet.PositionFor) 对应的物理文件和字节偏移，忽略 `//line` 的逻辑重定向。按原文件逐行换算为从 0 开始的 UTF-16 列。名称范围用于跳转，`extent` 覆盖完整声明，供审查函数体改动时使用。
+
+## 4. 从调用点验证对象关系
 
 用[四文件样例](../../examples/cross-file.md)里的 `Run` 和 `Start` 验收。`Store` 是接口，`Disk` 和 `Memory` 各有一个值接收者方法 `Save`。
 
@@ -35,43 +141,7 @@ func Start() {
 
 从 `Store` 反查实现可以找到 `Disk` 和 `Memory`。从 `Memory.Save` 反查直接调用方，结果为空。把这两个查询同时放入测试，可以发现把接口分派误画成具体调用的错误。
 
-## 2. 一次加载，同一套符号
-
-```text
-公共核心    读取配置，确定项目范围
-Go 适配器   识别 go.mod / go.work，确定工具链、平台和包集合
-           → go/packages 加载包、语法树和类型信息
-           → 登记声明与归属
-           → 解析引用、调用和接口实现
-公共核心    分配或合并图内 ID，校验对象、关系和问题，交付一张图
-```
-
-建议把 Go 的包加载、类型对象及源码坐标转换都留在适配器内部。公共核心只接收带局部标识的对象、关系和问题，统一重映射 `parentId`、`sourceId`、`targetId`、`receiverId`。首版用内部函数衔接，对整个项目批量分析，无需常驻 gopls 或按引用点逐次查询。
-
-### 项目范围
-
-- 首个里程碑支持单个 `go.mod` 下的纯 Go 普通包。无配置时自动发现。显式配置可写 `{"projects":[{"root":".","language":"go","projectFile":"go.mod"}]}`。首版建议沿用当前目标平台及默认构建条件，`Tests: false`。测试包变体、自定义 tags 配置和 cgo 单独验收。
-- 一个构建配置内的项目包一起传给 [`packages.Load`](https://pkg.go.dev/golang.org/x/tools/go/packages#Load)，建议从 `LoadSyntax | NeedModule` 开始。以加载器选中的源码和包身份为准。导入依赖参与类型检查，只将有实际引用的外部符号及必要的归属对象放入图，使用 `origin: "external"` 和空声明列表。
-- 支持工作区时，解析 [`go.work` 的 `use` 条目](https://go.dev/ref/mod#workspaces)，将选中的各模块作为同一次加载的入口。例如工作区根目录没有 `go.mod` 时，显式传入 `./app/...` 和 `./storage/...`。约束 `GOWORK`，避免误用仓库上层的工作区。显式独立加载 `go.mod` 时使用 `GOWORK=off`。
-- 不同构建配置隔离加载。[不同加载批次的类型身份不能混用](https://pkg.go.dev/golang.org/x/tools/go/packages#Load)。不能仅因导入路径、包名或源码位置相同就跨配置合并对象。
-
-### 从符号到对象
-
-第一遍登记所有项目包和声明，第二遍再连边。两遍共享同一批 `go/ast` 语法树和 [`go/types.Info`](https://pkg.go.dev/go/types#Info)。语法树给出所属函数和表达式形态，`Defs`、`Uses`、`Implicits`、`Selections` 和类型信息决定声明及引用的身份。
-
-| `category` | 建议的 Go `kind` | 归属与身份 |
-| --- | --- | --- |
-| `container` | `package` | 同一包内多个 `package` 声明共用 ID。文件保留在位置中。 |
-| `type` | `struct`、`interface`、`defined_type`、`type_alias`、`type_parameter` | 具名类型按声明登记。保留别名声明，检查类型是否相同时遵循 Go 规则。 |
-| `callable` | `function`、`method`、`interface_method`、`function_literal` | 方法归声明它的类型，匿名函数归外层对象。嵌套调用归最内层执行者。 |
-| `value` | `variable`、`constant`、`field`、`parameter`、`local_variable` | 具名接收者和具名结果也按参数保留。`_` 不引入可引用的变量。 |
-| `execution_region` | `package_initializer` | 包级变量初始化中的调用要有来源。显式 `func init()` 各自作为函数登记。 |
-
-同一批次内用 `types.Object` 对照声明和使用。`x, err := f()` 中，已有的 `err` 可能只是被写入，内层作用域的同名 `err` 也可能是新对象，按绑定区分。实例化方法通过 [`Func.Origin()`](https://pkg.go.dev/go/types#Func.Origin) 回到原声明。包、匿名函数和初始化区域按已加载的包与对应语法节点登记。对 `int`、`len` 等实际绑定到预声明对象的引用，建议按需登记外部类型或内置函数。遇到同名遮蔽仍以实际绑定为准。
-
-位置取 [`PositionFor(pos, false)`](https://pkg.go.dev/go/token#FileSet.PositionFor) 对应的物理文件和字节偏移，忽略 `//line` 的逻辑重定向。按原文件逐行换算为从 0 开始的 UTF-16 列。名称范围用于跳转，`extent` 覆盖完整声明，供审查函数体改动时使用。
-
-## 3. 哪些关系能确认
+### 如何区分容易混淆的引用
 
 | 源码场景 | 判断依据及输出 |
 | --- | --- |
@@ -132,9 +202,9 @@ Check     ── call (s) ─────────→ Store.Save
 
 同理，`[]Store` 里的 `Store` 是元素类型。第一步保留 `code.type_use`，等能标识整个切片时再生成指向切片的 `code.has_type`。
 
-## 4. 环境与失败处理
+## 5. 环境与失败处理
 
-默认只用本地已有工具链、依赖缓存或项目选用的 vendor。固定 [`GOTOOLCHAIN=local`](https://go.dev/doc/toolchain#select)，禁用外部包加载驱动和任意构建参数，限制网络访问，避免执行项目脚本、生成器和完整构建。遇到需要 cgo 的配置，先报告受影响范围，不能静默切换到另一份源码集合。
+按[版本兼容策略](distribution.md)选择本地 Go SDK。默认只用本地已有工具链、依赖缓存或项目选用的 vendor。固定 [`GOTOOLCHAIN=local`](https://go.dev/doc/toolchain#select)，禁用外部包加载驱动和任意构建参数，限制网络访问，避免执行项目脚本、生成器和完整构建。遇到需要 cgo 的配置，先报告受影响范围，不能静默切换到另一份源码集合。
 
 加载器可能调用 [`go list`](https://pkg.go.dev/cmd/go#hdr-List_packages_or_modules) 获取导出数据，需要临时缓存。单用 [`-mod=readonly`](https://go.dev/ref/mod#build-commands) 会忽略 vendor，也无法保证工作区文件完全不变。建议在只读源码和独立可写缓存下验证加载行为，检查 `go.mod`、`go.sum`、`go.work`、`go.work.sum` 无新增或改写。无法满足限制时报告缺口。
 
@@ -146,10 +216,11 @@ Check     ── call (s) ─────────→ Store.Save
 | 缺少依赖、工具链不兼容、包集合不完整 | 受影响的项目报告 `missing_context`，按实际结果填写 `partial`、`declarations` 或 `none`。能定位受影响引用时也保留该点的问题。 |
 | 所有项目均因分析错误无法交付可信结果 | 返回 `BuildError`，`code` 为 `analysis_failed`。配置错误和图校验错误沿用各自的错误码。 |
 
-## 5. 实现次序与验收
+## 6. 实现次序与验收
 
 1. **单模块、跨文件。** 把四文件样例放进临时 `go.mod`，从构建请求跑到 JSON。预期 12 个对象、22 条关系（11 条引用、6 条结构关系、5 条调用）、1 个未解析调用。按对象归属和源码位置对齐 ID，逐条比较目标、接收者、语义和范围，忽略排序及 ID 字面值。
 2. **跨包与易混淆的绑定。** 加入同名异包、导入别名、变量遮蔽、闭包、指针接收者、嵌入方法、泛型调用、类型转换和函数值。每例同时断言应出现和禁止出现的边。加入中文、非 BMP 字符、制表符和 `//line` 的坐标测试。
 3. **工作区与不完整环境。** 验证同一 `go.work` 内 `app` 调用 `storage`、按构建条件选文件、使用 vendor 和缺少依赖的情况。检查断网可运行、项目文件不变、缺口可见。记录冷启动耗时、峰值内存和图大小，作为后续优化基线。
+4. **大型项目与分发。** 在 [Kubernetes v1.32.0](kubernetes.md) 比较文件集合和 15 个调用目标，再用 [GitHub Releases 的候选矩阵](distribution.md) 验证跨平台安装、版本检查和离线重跑。
 
 验收时沿用[契约测试](../../tests/test_contract.py)校验数据形状，另用真实 Go 项目验证静态绑定。现有测试只读取预期结果，不能替代分析器的端到端测试。
