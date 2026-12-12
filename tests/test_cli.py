@@ -306,7 +306,8 @@ class CLITest(unittest.TestCase):
             with tarfile.open(archive) as z:
                 payload = z.extractfile(name).read()
         self.assertEqual(payload, (self.bin / name).read_bytes())
-        cache = self.root / "Library/Caches" if sys.platform == "darwin" else self.root
+        home = self.root / "cache-home"
+        cache = home / "Library/Caches" if sys.platform == "darwin" else home
         program = (cache / "codegraph/analyzers/go/0.1.0-rc.1" / platform
                    / hashlib.sha256(payload).hexdigest() / name)
         program.parent.mkdir(parents=True)
@@ -315,7 +316,7 @@ class CLITest(unittest.TestCase):
         isolated = self.root / self.cli.name
         shutil.copy(self.cli, isolated)
         self.cli = isolated
-        env = {k: str(self.root) for k in ("HOME", "XDG_CACHE_HOME", "LocalAppData")}
+        env = {k: str(home) for k in ("HOME", "XDG_CACHE_HOME", "LOCALAPPDATA")}
         with patch.dict(os.environ, {**env, "GOCACHE": build_cache}):
             self.assertGraph(self.call("build", ".", "--offline"), expected)
 
