@@ -20,22 +20,26 @@ codegraph build <projectRoot> [--config <file>] [--offline]
 
 ## 当前的 Go 输入范围
 
-默认入口是根目录的 `go.mod`。指定 `projects` 时只接收一个项目。若共同根目录为 `/work/demo`，模块在 `backend`，调用方可把下列内容写入 `/work/demo/ci.json`，执行 `codegraph build /work/demo --config ci.json`。
+可以把多个仓库放在同一个 `projectRoot` 下。省略配置时，CLI 递归发现 Go 入口。进入含 `go.work` 的目录后，按该工作区的 `use` 选择成员，不再把其下的其他模块自动加入图。没有工作区时，发现的各个 `go.mod` 分别加载。自动发现跳过以 `.` 或 `_` 开头的目录、`vendor`、`node_modules`、`testdata` 和目录符号链接。
+
+下面的配置只分析一个工作区和一个独立模块。将其放在共同根目录的 `ci.json` 中，执行 `codegraph build . --config ci.json --offline`。
 
 ```json
 {
   "version": 1,
   "projects": [
-    {"root": "backend", "language": "go", "projectFile": "go.mod"}
+    {"root": "services", "language": "go", "projectFile": "go.work"},
+    {"root": "tools", "language": "go", "projectFile": "go.mod"}
   ]
 }
 ```
 
-- 默认发现遇到同目录的 `go.work` 时会提示尚未支持。只有显式指定 `go.mod` 才单独加载该模块。首版不递归发现其他模块。
-- 本机 PATH 选择项目 SDK。配置中可用 `environment.goRoot` 核对这套 SDK，用 `environment.goModCache` 指定已有模块缓存。环境路径相对项目入口目录解析，支持 `${NAME}`。不运行项目指定的程序，不自动更换 SDK。
-- 只处理 `./...` 选中的普通包，固定 `GOWORK=off`、`GOTOOLCHAIN=local`、`CGO_ENABLED=0`、`-mod=readonly`，排除测试、cgo 和 vendor 模式。使用临时副本隔离模块文件和校验和写入。Go 仍会使用本机编译缓存。用户需要事先准备项目的 Go SDK 和依赖。
-- 参数、局部变量和类型分别入图。针对具名值类型，用传参和赋值等实际使用位置验证接口实现。暂不展开所有复合类型，也不将 `*Disk` 的实现推给 `Disk`。动态调用、缺少依赖和歧义分别有诊断。无可分析的包时整体失败。
-- 现阶段子进程最多运行 2 分钟，图的 JSON 上限为 64 MiB，错误流上限为 16 KiB。完整读取并校验后才向调用方写图。更大项目需要另测内存和传输方式。
+- 同一工作区的成员一次加载，保留跨仓库绑定。显式选择 `go.mod` 可以独立分析该模块。重复发现工作区成员时按工作区去重。两个工作区争用同一成员、同一入口的环境设置互斥或显式入口越界会返回 `invalid_configuration`。
+- 本机 PATH 选择项目 SDK。配置中可用 `environment.goRoot` 核对这套 SDK，用 `environment.goModCache` 指定已有模块缓存。环境路径相对各项目入口目录解析，支持 `${NAME}`。不运行项目指定的程序，不自动更换 SDK。
+- 只处理当前 `GOOS`、`GOARCH` 选中的普通包，固定 `GOTOOLCHAIN=local`、`CGO_ENABLED=0`。不加载测试变体，不透传 `GOFLAGS`。Go SDK 按项目规则使用 vendor 或已有依赖。单模块使用临时模块文件并设置 `GOWORK=off`，工作区使用显式的临时 `go.work` 和校验和副本。工作区的 vendor 需要本机允许创建临时目录符号链接。Go 仍会使用本机编译缓存。
+- 参数、局部变量和类型分别入图。指针和泛型实例按 Go 类型身份复用。只从传参、赋值、返回和转换等实际用法验证接口实现，不枚举所有类型组合。见[类型语义和限制](../proposals/go-analyzer/README.md)。
+- 独立项目分别启动进程，局部 ID 只在本次加载内有效。合并时同步改写父对象、关系两端、接收者和问题来源。某个独立项目失败时，其他项目可交付，失败项目有 `coverage: "none"`。同一工作区内缺依赖时尽量将 `partial` 定位到受影响的模块。工作区本身无效时，整个入口可能失败。所有入口均无结果时返回 `analysis_failed`。
+- 每个子进程最多运行 2 分钟，图的 JSON 上限为 64 MiB，错误流上限为 16 KiB。完整读取并校验后才向调用方写图。超大工作区尚需验证内存开销和传输方式。
 
 ## 责任分工
 
@@ -56,7 +60,7 @@ codegraph build <projectRoot> [--config <file>] [--offline]
 }
 ```
 
-成功时，子进程以 0 退出，stdout 为一份满足 v1 Schema 的图，路径相对 `projectRoot`。协议主版本由分析器检查。失败时非零退出，stderr 输出 `BuildError`。主程序不直接透传未经验证的日志、绝对路径或环境变量。普通源码错误尽量记在图的 `issues`。单项目直接交付校验过的图，多项目合并时需要同步重映射归属、关系端点、接收者和问题来源。
+成功时，子进程以 0 退出，stdout 为一份满足 v1 Schema 的图，路径相对 `projectRoot`。协议主版本由分析器检查。失败时非零退出，stderr 输出 `BuildError`。主程序不直接透传未经验证的日志、绝对路径或环境变量。普通源码错误尽量记在图的 `issues`。单项目直接交付校验过的图，多项目先各自校验，再合并和校验整图。
 
 ## 缺少语言支持包时
 
@@ -70,4 +74,4 @@ codegraph build <projectRoot> [--config <file>] [--offline]
 
 ## 交付顺序
 
-[四文件对照测试](../examples/cross-file.md)已经走通 CLI 与独立 Go 子进程。接下来按[开发计划](development-plan.md)扩展绑定和多模块支持，完整的[兼容性与发布矩阵](../proposals/go-analyzer/distribution.md)需单独验证。
+[四文件对照测试](../examples/cross-file.md)已经走通 CLI 与独立 Go 子进程。接下来按[开发计划](development-plan.md)推进大型工作区的全量构图，完整的[兼容性与发布矩阵](../proposals/go-analyzer/distribution.md)需单独验证。

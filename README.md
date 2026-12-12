@@ -2,7 +2,7 @@
 
 CodeGraph 把一份固定的项目源码构建成一张静态代码图。图中保留参数和局部变量的声明、可确定的静态类型、已知的类型实现关系，以及每个调用点的绑定结果或未解析原因。
 
-**当前可运行版本**　统一 CLI 已能调起独立的 Go 分析器，分析一个 `go.mod` 下的普通 Go 包。四文件样例和跨包绑定已有实测。工作区、多项目、全量 Kubernetes 构图和公开发布仍在[开发计划](docs/development-plan.md)中。
+**当前可运行版本**　统一 CLI 支持 Go 工作区、单模块和多个独立项目。同一 `go.work` 的成员共享类型信息，独立项目分别加载后交付一张图。已验证 [Kubernetes 的完整文件清单与 15 个样本调用](proposals/go-analyzer/kubernetes.md)。全量语义构图和公开发布仍在[开发计划](docs/development-plan.md)中。
 
 ## 快速开始
 
@@ -13,13 +13,13 @@ go run ./tools/build
 bin/codegraph build . --offline > graph.json
 ```
 
-第二条命令分析 CodeGraph 自己。将 `.` 改为目标 Go 项目目录即可分析另一个模块。调用方只需要执行 `codegraph`，将同次构建的 `codegraph-go` 保留在它旁边。语言支持包尚未发布到 GitHub Releases。目标项目的 Go SDK 和依赖由使用者提供。
+第二条命令分析 CodeGraph 自己。将 `.` 改为目标 Go 项目目录即可分析其他模块或工作区。调用方只需要执行 `codegraph`，将同次构建的 `codegraph-go` 保留在它旁边。语言支持包尚未发布到 GitHub Releases。目标项目的 Go SDK 和依赖由使用者提供。
 
 ```sh
 bin/codegraph build ./demo --config ci.json --offline > demo-graph.json
 ```
 
-`ci.json` 相对 `./demo` 解析。省略时先找项目根下的 `codegraph.json`，再自动检查根目录的 `go.mod`。成功时 stdout 是一张图，非零退出时 stderr 是一份错误 JSON。使用方先检查退出码，再检查成功结果中的 `issues`。配置示例、支持范围和下载策略见[统一入口](docs/cli.md)。
+`ci.json` 相对 `./demo` 解析。省略时先找项目根下的 `codegraph.json`，未显式选择入口时自动发现 `go.work` 和 `go.mod`。成功时 stdout 是一张图，非零退出时 stderr 是一份错误 JSON。使用方先检查退出码，再检查成功结果中的 `issues`。配置示例、支持范围和下载策略见[统一入口](docs/cli.md)。
 
 ## 对外接口 · v1 草案
 
@@ -67,6 +67,8 @@ func Run(s Store) {
   "site": { "file": "run.go", "start": [3, 3], "end": [3, 7] }
 }
 ```
+
+对于指针接收者，`*Disk` 和 `Disk` 各有自己的 ID。通过 `go.element_type` 可从指针找到元素类型。若只有 `*Disk` 实现了接口，图中只给指针类型连出该实现关系。
 
 实现列表不能证明某次执行会进入哪个具体方法。只有静态绑定能确定的目标才进入调用关系。不能确定目标时保留位置和原因，写入 `issues`。
 
