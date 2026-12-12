@@ -1,0 +1,298 @@
+package goanalyzer
+
+import (
+	"fmt"
+	"go/ast"
+	"go/token"
+	"go/types"
+	"os"
+	"strconv"
+	"unicode/utf16"
+
+	"github.com/XLCYun/CodeGraph/internal/contract"
+	"golang.org/x/tools/go/packages"
+)
+
+// All identities are scoped to a single packages.Load result.
+type graph struct {
+	contract.Graph
+	ids            map[types.Object]string
+	packages       map[*types.Package]string
+	facts          map[[3]string]bool
+	reported       map[string]bool
+	missingContext bool
+	typeErrors     map[token.Pos]bool
+	initializers   map[string]string
+}
+
+func newGraph() *graph {
+	return &graph{
+		Graph: contract.Graph{Objects: map[string]*contract.Object{}, Relations: []contract.Relation{}, Issues: []contract.Issue{}},
+		ids:   map[types.Object]string{}, packages: map[*types.Package]string{},
+		facts: map[[3]string]bool{}, reported: map[string]bool{},
+		typeErrors: map[token.Pos]bool{}, initializers: map[string]string{},
+	}
+}
+
+func (g *graph) add(category, kind, name, parent, origin string) string {
+	id := strconv.Itoa(len(g.Objects) + 1)
+	o := &contract.Object{Language: "go", Category: category, Kind: kind, ParentID: parent,
+		Origin: origin, Declarations: []contract.Location{}}
+	if name != "" {
+		o.Name = &name
+	}
+	g.Objects[id] = o
+	return id
+}
+
+type source struct {
+	currentPackage *types.Package
+	*graph
+	info      *types.Info
+	tree      *ast.File
+	file      *token.File
+	path, pkg string
+	data      []byte
+	owners    map[ast.Node]string
+	skip      map[*ast.Ident]bool
+	writes    map[*ast.Ident]bool
+}
+
+func (g *graph) source(root string, pkg *packages.Package, tree *ast.File) (*source, error) {
+	file := pkg.Fset.File(tree.Pos())
+	path, ok := contract.Within(root, file.Name())
+	if !ok {
+		return nil, fmt.Errorf("file outside project")
+	}
+	data, err := os.ReadFile(file.Name())
+	if err != nil || len(data) != file.Size() {
+		return nil, fmt.Errorf("source unavailable")
+	}
+	id := g.packages[pkg.Types]
+	if id == "" {
+		id = g.add("container", "package", pkg.Name, "", "")
+		g.packages[pkg.Types] = id
+	}
+	f := &source{graph: g, currentPackage: pkg.Types, info: pkg.TypesInfo, tree: tree, file: file, path: path, pkg: id, data: data,
+		owners: map[ast.Node]string{}, skip: map[*ast.Ident]bool{}, writes: map[*ast.Ident]bool{}}
+	g.Objects[id].Declarations = append(g.Objects[id].Declarations, *f.site(tree.Name))
+	return f, nil
+}
+
+// Use physical offsets even in the presence of //line directives.
+func (f *source) pos(p token.Pos) contract.Position {
+	t := f.file.PositionFor(p, false)
+	line := f.data[t.Offset-t.Column+1 : t.Offset]
+	col := 0
+	for _, r := range string(line) {
+		col += utf16.RuneLen(r)
+	}
+	return contract.Position{t.Line - 1, col}
+}
+func (f *source) span(n ast.Node) contract.Range {
+	return contract.Range{Start: f.pos(n.Pos()), End: f.pos(n.End())}
+}
+func (f *source) site(n ast.Node) *contract.Location {
+	return &contract.Location{File: f.path, Range: f.span(n)}
+}
+
+func (f *source) declare(name *ast.Ident, category, kind, parent string, extent ast.Node) string {
+	obj := f.info.Defs[name]
+	if obj == nil || name.Name == "_" {
+		return ""
+	}
+	if id := f.ids[obj]; id != "" {
+		return id
+	}
+	id := f.add(category, kind, name.Name, parent, "")
+	f.ids[obj] = id
+	d := f.site(name)
+	if extent != nil && extent.End() >= name.End() && extent.Pos() <= name.Pos() {
+		r := f.span(extent)
+		d.Extent = &r
+	}
+	f.Objects[id].Declarations = []contract.Location{*d}
+	return id
+}
+
+func (f *source) typeDecl(spec *ast.TypeSpec, owner string, extent ast.Node) {
+	kind := "defined_type"
+	switch spec.Type.(type) {
+	case *ast.InterfaceType:
+		kind = "interface"
+	case *ast.StructType:
+		kind = "struct"
+	}
+	if spec.Assign.IsValid() {
+		kind = "type_alias"
+	}
+	f.owners[spec] = f.declare(spec.Name, "type", kind, owner, extent)
+}
+
+// Register package types across all files before attaching methods.
+func (f *source) types() {
+	for _, decl := range f.tree.Decls {
+		gen, ok := decl.(*ast.GenDecl)
+		if !ok || gen.Tok != token.TYPE {
+			continue
+		}
+		for _, s := range gen.Specs {
+			spec := s.(*ast.TypeSpec)
+			var extent ast.Node = spec
+			if !gen.Lparen.IsValid() {
+				extent = gen
+			}
+			f.typeDecl(spec, f.pkg, extent)
+		}
+	}
+}
+
+func (f *source) walk(visit func(ast.Node, string)) {
+	stack := []string{f.pkg}
+	ast.Inspect(f.tree, func(n ast.Node) bool {
+		if n == nil {
+			stack = stack[:len(stack)-1]
+			return true
+		}
+		owner := stack[len(stack)-1]
+		if id := f.owners[n]; id != "" {
+			owner = id
+		}
+		visit(n, owner)
+		if id := f.owners[n]; id != "" {
+			owner = id
+		}
+		stack = append(stack, owner)
+		return true
+	})
+}
+
+func (f *source) declarations() {
+	f.walk(func(n ast.Node, owner string) {
+		switch x := n.(type) {
+		case *ast.TypeSpec:
+			if _, ok := f.owners[x]; !ok {
+				f.typeDecl(x, owner, x)
+			}
+		case *ast.ValueSpec:
+			// Package initializers share an implicit execution region. Keep the
+			// declared variables under the package, only reparent their RHS.
+			if owner == f.pkg && len(x.Values) > 0 && len(x.Names) > 0 {
+				if _, ok := f.info.Defs[x.Names[0]].(*types.Var); ok {
+					if f.initializers[f.pkg] == "" {
+						f.initializers[f.pkg] = f.add("execution_region", "package_initializer", "", f.pkg, "implicit")
+					}
+					for _, rhs := range x.Values {
+						f.owners[rhs] = f.initializers[f.pkg]
+					}
+				}
+			}
+		case *ast.FuncDecl:
+			parent, kind, recv := owner, "function", ""
+			if x.Recv != nil && len(x.Recv.List) > 0 {
+				t := f.info.TypeOf(x.Recv.List[0].Type)
+				kind, recv = "method", "value"
+				if p, ok := t.(*types.Pointer); ok {
+					t, recv = p.Elem(), "pointer"
+				}
+				if named, ok := t.(*types.Named); ok {
+					parent = f.ids[named.Obj()]
+				}
+			}
+			id := f.declare(x.Name, "callable", kind, parent, x)
+			f.owners[x] = id
+			if id != "" && recv != "" {
+				f.Objects[id].Extensions = map[string]any{"go.receiver": recv}
+			}
+		case *ast.FuncLit:
+			id := f.add("callable", "function_literal", "", owner, "")
+			d := f.site(&ast.Ident{NamePos: x.Type.Func, Name: "func"})
+			r := f.span(x)
+			d.Extent = &r
+			f.Objects[id].Declarations = []contract.Location{*d}
+			f.owners[x] = id
+		case *ast.Field:
+			for _, name := range x.Names {
+				switch obj := f.info.Defs[name].(type) {
+				case *types.Func:
+					f.owners[x] = f.declare(name, "callable", "interface_method", owner, x)
+				case *types.TypeName:
+					f.declare(name, "type", "type_parameter", owner, nil)
+				case *types.Var:
+					kind := "parameter"
+					if obj.IsField() {
+						kind = "field"
+					}
+					f.declare(name, "value", kind, owner, nil)
+				}
+			}
+		case *ast.Ident:
+			switch obj := f.info.Defs[x].(type) {
+			case *types.Var:
+				kind := "local_variable"
+				if obj.IsField() {
+					kind = "field"
+				} else if owner == f.pkg {
+					kind = "variable"
+				}
+				f.declare(x, "value", kind, owner, nil)
+			case *types.Const:
+				f.declare(x, "value", "constant", owner, nil)
+			}
+		}
+	})
+}
+
+// Only project a dependency symbol when go/types supplies its identity.
+func (g *graph) packageID(p *types.Package) string {
+	if p == nil {
+		return ""
+	}
+	if id := g.packages[p]; id != "" {
+		return id
+	}
+	id := g.add("container", "package", p.Path(), "", "external")
+	g.packages[p] = id
+	return id
+}
+
+func (g *graph) target(obj types.Object) string {
+	if obj == nil {
+		return ""
+	}
+	if fn, ok := obj.(*types.Func); ok {
+		obj = fn.Origin()
+	}
+	if id := g.ids[obj]; id != "" {
+		return id
+	}
+	if obj.Pkg() != nil {
+		if id := g.packages[obj.Pkg()]; id != "" && g.Objects[id].Origin != "external" {
+			return ""
+		}
+	}
+	cat, kind := "", ""
+	switch v := obj.(type) {
+	case *types.Func:
+		cat, kind = "callable", "function"
+		if v.Signature().Recv() != nil {
+			kind = "method"
+		}
+	case *types.Builtin:
+		cat, kind = "callable", "builtin"
+	case *types.TypeName:
+		cat, kind = "type", "named_type"
+	case *types.Const:
+		cat, kind = "value", "constant"
+	case *types.Var:
+		cat, kind = "value", "variable"
+		if v.IsField() {
+			kind = "field"
+		}
+	default:
+		return ""
+	}
+	id := g.add(cat, kind, obj.Name(), g.packageID(obj.Pkg()), "external")
+	g.ids[obj] = id
+	return id
+}
