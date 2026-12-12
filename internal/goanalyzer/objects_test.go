@@ -165,3 +165,65 @@ func Run(d Disk, b Box[int], s Store) { d.Save(); d.Reset(); d.Erase(); b.Clear(
 		}
 	}
 }
+
+func TestBlankCallableOwners(t *testing.T) {
+	sources := map[string]string{
+		"model.go": `package app
+type Disk struct{}
+func Save(int) {}
+func initFn() int { return 1 }
+`,
+		"run.go": `package app
+func _(x int) { n := x; Save(n) }
+func _(_ int) { Save(0) }
+func (d *Disk) _(z int) { Save(z) }
+var _ = initFn()
+`,
+	}
+	for _, files := range [][]string{nil, {"run.go"}} {
+		g := objectGraph(t, sources, files...)
+		callers := map[int]string{}
+		for _, r := range g.Relations {
+			if r.Kind != "call" {
+				continue
+			}
+			row := r.Site.Start[0]
+			callers[row] = r.SourceID
+			o := g.Objects[r.SourceID]
+			parent := g.Objects[o.ParentID]
+			target := *g.Objects[r.TargetID].Name
+			if row == 4 {
+				if o.Kind != "package_initializer" || parent == nil || parent.Kind != "package" || target != "initFn" {
+					t.Errorf("blank package initializer has wrong owner or target: %+v", r)
+				}
+				continue
+			}
+			kind, owner, column := "function", "app", 5
+			if row == 3 {
+				kind, owner, column = "method", "Disk", 15
+			}
+			if target != "Save" || o.Kind != kind || o.Name != nil || parent == nil || *parent.Name != owner {
+				t.Fatalf("line %d: wrong blank callable or parent: %+v", row, o)
+			}
+			d := o.Declarations[0]
+			if d.Start != (contract.Position{row, column}) || d.End != (contract.Position{row, column + 1}) || d.Extent == nil {
+				t.Errorf("blank callable must locate its underscore and body: %+v", d)
+			}
+		}
+		if len(callers) != 4 || callers[1] == callers[2] {
+			t.Fatalf("expected distinct blank functions and an initializer: %v", callers)
+		}
+		wanted := map[string]string{"x": callers[1], "n": callers[1], "d": callers[3], "z": callers[3]}
+		for _, o := range g.Objects {
+			if o.Category == "value" {
+				if o.Name == nil || wanted[*o.Name] != o.ParentID {
+					t.Fatalf("unexpected value or wrong owner: %+v", o)
+				}
+				delete(wanted, *o.Name)
+			}
+		}
+		if len(wanted) != 0 {
+			t.Errorf("missing variables: %v", wanted)
+		}
+	}
+}

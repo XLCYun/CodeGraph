@@ -111,13 +111,22 @@ func (f *source) declare(name *ast.Ident, category, kind, parent string, extent 
 }
 
 func (f *source) declareObject(obj types.Object, name *ast.Ident, category, kind, parent string, extent ast.Node) string {
-	if obj == nil || name.Name == "_" {
+	if obj == nil {
 		return ""
+	}
+	display := name.Name
+	if display == "_" {
+		// Blank functions and methods still own their parameters and body.
+		// Keep the source marker for navigation without creating a name.
+		if category != "callable" {
+			return ""
+		}
+		display = ""
 	}
 	if id := f.ids[obj]; id != "" {
 		return id
 	}
-	id := f.add(category, kind, name.Name, parent, "")
+	id := f.add(category, kind, display, parent, "")
 	f.ids[obj] = id
 	d := f.site(name)
 	if extent != nil && extent.End() >= name.End() && extent.Pos() <= name.Pos() {

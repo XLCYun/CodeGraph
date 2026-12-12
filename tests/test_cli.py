@@ -151,6 +151,72 @@ class CLITest(unittest.TestCase):
             self.assertCountEqual([i["kind"] for i in graph["issues"] if i["reason"] == "ambiguous"
                                    and i["site"]["file"] == "run.go"], ["call", "call", "reference"])
 
+    def test_conflicting_parameters_and_locals_do_not_poison_other_scopes(self):
+        self.module("""package demo
+func Bad(x int, x string) { _ = x }
+func Local() { var x int; var x string; _ = x }
+func Good(x int) { _ = x }
+""")
+        g = self.call("build", ".", "--offline")
+        self.assertEqual([r["site"]["start"][0] for r in g["relations"]
+                          if r.get("semantic") == "code.reads"], [3])
+        self.assertCountEqual([i["site"]["start"][0] for i in g["issues"]
+                               if i["reason"] == "ambiguous"], [1, 2])
+
+    def test_duplicate_fields_and_interface_methods_do_not_bind(self):
+        self.module("""package demo
+func Run(a Row, b Store, c Other) {
+    _ = a.X
+    a.X = 2
+    b.Save()
+    _ = c.Read
+}
+""")
+        (self.root / "model.go").write_text("""package demo
+type Row struct { X int; X string }
+type Store interface { Save(); Save(int) }
+type Other struct { Read int }
+func (Other) Read() {}
+""")
+        for scope in ((), ("--file", "run.go")):
+            g = self.call("build", ".", "--offline", *scope)
+            self.assertFalse([r for r in g["relations"] if g["objects"][r["targetId"]]["name"]
+                              in ("X", "Read", "Save")])
+            self.assertCountEqual([(i["kind"], i["site"]["start"][0]) for i in g["issues"]
+                                   if i["reason"] == "ambiguous" and i["site"]["file"] == "run.go"],
+                                  [("reference", 2), ("reference", 3), ("call", 4), ("reference", 5)])
+
+    def test_incompatible_embedded_requirements_do_not_invalidate_the_original_interface(self):
+        self.module("""package demo
+func Run(a A, m M) {
+    a.Save()
+    m.Save()
+    _ = m.Save
+    var _ M = Disk{}
+    var _ A = Disk{}
+}
+""")
+        (self.root / "model.go").write_text("""package demo
+type A interface { Save() }
+type B interface { Save(int) }
+type M interface { A; B }
+type Disk struct{}
+func (Disk) Save() {}
+""")
+        for scope in ((), ("--file", "run.go")):
+            g = self.call("build", ".", "--offline", *scope)
+            self.assertEqual([r["site"]["start"][0] for r in g["relations"] if r["kind"] == "call"], [2])
+            self.assertCountEqual([i["kind"] for i in g["issues"] if i["reason"] == "ambiguous"],
+                                  ["reference", "call"])
+            targets = [g["objects"][r["targetId"]] for r in g["relations"]
+                       if r.get("semantic") == "code.implements"]
+            self.assertCountEqual([(o["name"], g["objects"][o["parentId"]]["name"]) for o in targets],
+                                  [("A", "demo"), ("Save", "A")])
+        self.module("package demo\nvar _ M = Disk{}\n")
+        g = self.call("build", ".", "--offline", "--file", "run.go")
+        self.assertFalse([r for r in g["relations"] if r.get("semantic") == "code.implements"])
+        self.assertIn("partial", [i.get("coverage") for i in g["issues"]])
+
     def test_selected_file_keeps_only_direct_declarations(self):
         self.module("package demo\nfunc Run() { Save() }\n")
         (self.root / "save.go").write_text(
@@ -362,6 +428,30 @@ func Run(fs [][]func(), h Hooks, p *func()) {
         self.assertEqual([graph["objects"][r["targetId"]]["name"]
                           for r in graph["relations"] if r["kind"] == "call"], ["Factory"])
 
+    def test_unnamed_call_and_non_callable_values(self):
+        self.module("""package demo
+func Run[T ~func()](fn T, n int, ns []int) {
+    func(){}()
+    fn()
+    n()
+    ns[0]()
+}
+""")
+        graph = self.call("build", ".", "--offline")
+        self.assertEqual([(r["site"]["start"], r["site"]["end"]) for r in graph["relations"]
+                          if r["kind"] == "call"], [([2, 12], [2, 13])])
+        self.assertCountEqual([(i["site"]["start"][0], i["reason"]) for i in graph["issues"]
+                               if i.get("kind") == "call"],
+                              [(3, "dynamic"), (4, "unresolved"), (5, "unresolved")])
+
+    def test_selected_file_requires_valid_dependency_signatures(self):
+        self.module("package demo\nfunc Run() { x := Save(); _ = x }\n")
+        (self.root / "save.go").write_text("package demo\nfunc Save() Missing { panic(0) }\n")
+        graph = self.call("build", ".", "--offline", "--file", "run.go")
+        self.assertIn(("partial", "missing_context"),
+                      [(i.get("coverage"), i["reason"]) for i in graph["issues"]])
+        self.assertFalse([i for i in graph["issues"] if i.get("site", {}).get("file") == "save.go"])
+
     def test_dynamic_call_and_conversion(self):
         self.module("package demo\ntype Amount int\nfunc Save() {}\n"
                     "func Run() { _ = Amount(1); callback := Save; callback() }\n")
@@ -406,10 +496,11 @@ func Run(stores []Store) {
     def test_ambiguous_selector(self):
         self.module("package demo\ntype X struct{}\ntype Y struct{}\n"
                     "func (X) Save() {}\nfunc (Y) Save() {}\n"
-                    "type Both struct{X; Y}\nfunc Run(b Both) { b.Save() }\n")
+                    "type Both struct{X; Y}\nfunc Run(b Both) { b.Save(); _ = b.Save }\n")
         graph = self.call("build", ".", "--offline")
         self.assertFalse([r for r in graph["relations"] if r["kind"] == "call"])
-        self.assertEqual([i["reason"] for i in graph["issues"]], ["ambiguous"])
+        self.assertCountEqual([(i["kind"], i["reason"]) for i in graph["issues"]],
+                              [("call", "ambiguous"), ("reference", "ambiguous")])
 
     def test_dependency_unavailable(self):
         self.module('package demo\nimport m "example.invalid/absent"\n'

@@ -103,11 +103,7 @@ func (f *source) bindings() {
 			}
 		case *ast.ReturnStmt:
 			want := results[owner]
-			if want.Len() == len(x.Results) {
-				for i, value := range x.Results {
-					f.implements(f.info.TypeOf(value), want.At(i).Type())
-				}
-			}
+			f.matchValues(x.Results, want.Len(), nil, func(i int) types.Type { return want.At(i).Type() })
 		case *ast.ImportSpec:
 			obj := f.info.Implicits[x]
 			if x.Name != nil {
@@ -123,10 +119,9 @@ func (f *source) bindings() {
 			f.explicit(x.Names, x.Type)
 		case *ast.ValueSpec:
 			f.explicit(x.Names, x.Type)
-			if len(x.Names) == len(x.Values) {
-				for _, v := range x.Values {
-					f.implements(f.info.TypeOf(v), f.info.TypeOf(x.Type))
-				}
+			if x.Type != nil {
+				want := f.info.TypeOf(x.Type)
+				f.matchValues(x.Values, len(x.Names), nil, func(int) types.Type { return want })
 			}
 		case *ast.IncDecStmt:
 			f.write(owner, x.X, true)
@@ -146,14 +141,31 @@ func (f *source) bindings() {
 				}
 			}
 		case *ast.AssignStmt:
-			for i, lhs := range x.Lhs {
+			for _, lhs := range x.Lhs {
 				f.write(owner, lhs, x.Tok != token.ASSIGN && x.Tok != token.DEFINE)
-				if x.Tok == token.ASSIGN && len(x.Lhs) == len(x.Rhs) {
-					f.implements(f.info.TypeOf(x.Rhs[i]), f.info.TypeOf(lhs))
-				}
+			}
+			if x.Tok == token.ASSIGN || x.Tok == token.DEFINE {
+				f.matchValues(x.Rhs, len(x.Lhs), nil, func(i int) types.Type {
+					lhs := x.Lhs[i]
+					if x.Tok == token.DEFINE {
+						// Only reused variables have a pre-existing target type.
+						id, ok := lhs.(*ast.Ident)
+						if !ok || f.info.Uses[id] == nil {
+							return nil
+						}
+					}
+					return f.info.TypeOf(lhs)
+				})
 			}
 		case *ast.CallExpr:
 			f.call(owner, x)
+		case *ast.SelectorExpr:
+			if !f.skip[x.Sel] {
+				if reason := f.selectorIssue(x); reason != "" {
+					f.skip[x.Sel] = true
+					f.issue(owner, "reference", reason, x.Sel)
+				}
+			}
 		case *ast.Ident:
 			if f.skip[x] {
 				return
@@ -172,6 +184,7 @@ func (f *source) bindings() {
 				}
 				return
 			}
+			f.checkContext(obj)
 			sem := ""
 			switch obj.(type) {
 			case *types.TypeName:
@@ -182,6 +195,66 @@ func (f *source) bindings() {
 			f.reference(owner, f.target(obj), sem, x)
 		}
 	})
+}
+
+// Errors in unselected bodies are out of scope. Invalid signatures used
+// by this file, however, can leave the caller without a result type.
+func (f *source) checkContext(obj types.Object) {
+	if f.selection == nil || obj == nil || !f.selection.isContext(obj) {
+		return
+	}
+	switch obj.(type) {
+	case *types.Func, *types.Var, *types.Const:
+		if !validType(obj.Type(), true) {
+			f.missingContext[f.currentPackage] = true
+		}
+	}
+}
+
+// Check the actual receiver, not the declaration selected during error
+// recovery. A conflicting embedding in M must not invalidate A.Save in A.
+func (f *source) selectorIssue(sel *ast.SelectorExpr) string {
+	if f.info.Uses[sel.Sel] == nil {
+		if pkg, ok := f.info.Uses[ident(sel.X)].(*types.PkgName); ok && (pkg.Imported() == nil || !pkg.Imported().Complete()) {
+			return "missing_context"
+		}
+		if x := f.info.Types[sel.X]; x.Type != nil {
+			if obj, index, _ := types.LookupFieldOrMethod(x.Type, x.Addressable(), f.currentPackage, sel.Sel.Name); obj == nil && index != nil {
+				return "ambiguous"
+			}
+		}
+		return ""
+	}
+	selection := f.info.Selections[sel]
+	if selection == nil || selection.Kind() == types.FieldVal {
+		return ""
+	}
+	recv := selection.Recv()
+	path := selection.Index()
+	for _, index := range path[:len(path)-1] {
+		if ptr, ok := recv.Underlying().(*types.Pointer); ok {
+			recv = ptr.Elem()
+		}
+		st, ok := recv.Underlying().(*types.Struct)
+		if !ok || index >= st.NumFields() {
+			return ""
+		}
+		recv = st.Field(index).Type()
+	}
+	iface, ok := recv.Underlying().(*types.Interface)
+	if !ok || iface.NumEmbeddeds() == 0 {
+		return ""
+	}
+	selected := selection.Obj()
+	reason := ""
+	walkRequirements(iface, func(m *types.Func) bool {
+		if m.Id() == selected.Id() && (f.conflicts[m.Origin()] || !types.Identical(m.Type(), selected.Type())) {
+			reason = "ambiguous"
+			return false
+		}
+		return true
+	})
+	return reason
 }
 
 // The ordinary identifier visit records the read half of +=, ++, etc.
@@ -219,26 +292,52 @@ func dynamicSite(c *ast.CallExpr) ast.Node {
 
 func (f *source) arguments(c *ast.CallExpr, sig *types.Signature) {
 	params := sig.Params()
-	match := func(i int, actual types.Type) {
-		// F(a, b) passes each variadic argument to the element type.
-		// F(xs...) passes the slice itself.
-		if last := params.Len() - 1; sig.Variadic() && !c.Ellipsis.IsValid() && i >= last {
-			if slice, ok := params.At(last).Type().Underlying().(*types.Slice); ok {
-				f.implements(actual, slice.Elem())
-			}
-		} else if i < params.Len() {
-			f.implements(actual, params.At(i).Type())
-		}
-	}
-	for i, arg := range c.Args {
-		actual := f.info.TypeOf(arg)
-		if tuple, ok := actual.(*types.Tuple); ok && len(c.Args) == 1 {
-			for j := 0; j < tuple.Len(); j++ {
-				match(j, tuple.At(j).Type())
-			}
+	fixed := params.Len()
+	var rest types.Type
+	if c.Ellipsis.IsValid() {
+		if !sig.Variadic() {
 			return
 		}
-		match(i, actual)
+	} else if sig.Variadic() {
+		// Without an explicit slice expansion the remaining arguments
+		// match the element type, including values from a single tuple.
+		fixed--
+		slice, ok := params.At(fixed).Type().Underlying().(*types.Slice)
+		if !ok {
+			return
+		}
+		rest = slice.Elem()
+	}
+	f.matchValues(c.Args, fixed, rest, func(i int) types.Type { return params.At(i).Type() })
+}
+
+// matchValues uses the tuple recorded by go/types for a multi-result call
+// or a comma-ok assignment. A tuple may only appear as the sole expression.
+func (f *source) matchValues(exprs []ast.Expr, fixed int, rest types.Type, target func(int) types.Type) {
+	count := len(exprs)
+	var tuple *types.Tuple
+	for _, expr := range exprs {
+		if multi, ok := f.info.TypeOf(expr).(*types.Tuple); ok {
+			if len(exprs) != 1 {
+				return
+			}
+			tuple = multi
+			count = tuple.Len()
+		}
+	}
+	if count < fixed || count > fixed && rest == nil {
+		return
+	}
+	for i := 0; i < count; i++ {
+		want := rest
+		if i < fixed {
+			want = target(i)
+		}
+		if tuple != nil {
+			f.implements(tuple.At(i).Type(), want)
+		} else {
+			f.implements(f.info.TypeOf(exprs[i]), want)
+		}
 	}
 }
 
@@ -256,6 +355,13 @@ func (f *source) call(owner string, c *ast.CallExpr) {
 		}
 	}
 	name := ident(fun)
+	if sel, ok := fun.(*ast.SelectorExpr); ok {
+		if reason := f.selectorIssue(sel); reason != "" {
+			f.skip[name] = true
+			f.issue(owner, "call", reason, name)
+			return
+		}
+	}
 	if name != nil && f.conflicts[origin(f.info.Uses[name])] {
 		if !f.info.Types[c.Fun].IsType() {
 			f.skip[name] = true
@@ -269,25 +375,30 @@ func (f *source) call(owner string, c *ast.CallExpr) {
 		}
 		return // A type conversion has no call target.
 	}
+	reason := "unresolved"
 	if t := f.info.TypeOf(c.Fun); t != nil {
 		if sig, ok := t.Underlying().(*types.Signature); ok {
+			reason = "dynamic"
 			f.arguments(c, sig)
+		} else if _, ok := types.Unalias(t).(*types.TypeParam); ok && f.info.TypeOf(c) != nil {
+			reason = "dynamic"
 		}
 	}
 	target, recv := "", ""
 	var at ast.Node = fun
 	if lit, ok := fun.(*ast.FuncLit); ok {
 		target = f.owners[lit]
-		at = &ast.Ident{NamePos: lit.Type.Func, Name: "func"}
+		at = dynamicSite(c)
 	} else if name != nil {
 		at = name
 		obj := f.info.Uses[name]
 		switch obj.(type) {
 		case *types.Func, *types.Builtin:
+			f.checkContext(obj)
 			target = f.target(obj)
 			f.skip[name] = true
 		case *types.Var:
-			f.issue(owner, "call", "dynamic", name)
+			f.issue(owner, "call", reason, name)
 			return
 		}
 		if sel, ok := fun.(*ast.SelectorExpr); ok {
@@ -298,24 +409,12 @@ func (f *source) call(owner string, c *ast.CallExpr) {
 			}
 		}
 	} else {
-		f.issue(owner, "call", "dynamic", dynamicSite(c))
+		f.issue(owner, "call", reason, dynamicSite(c))
 		return
 	}
 	if target == "" {
 		f.skip[name] = true
-		reason := "unresolved"
-		if sel, ok := fun.(*ast.SelectorExpr); ok {
-			// LookupFieldOrMethod returns a non-nil index with a nil object
-			// for colliding promoted names, without picking either method.
-			if pkg, ok := f.info.Uses[ident(sel.X)].(*types.PkgName); ok && (pkg.Imported() == nil || !pkg.Imported().Complete()) {
-				reason = "missing_context"
-			} else if x := f.info.Types[sel.X]; x.Type != nil {
-				if obj, index, _ := types.LookupFieldOrMethod(x.Type, x.Addressable(), f.currentPackage, name.Name); obj == nil && index != nil {
-					reason = "ambiguous"
-				}
-			}
-		}
-		f.issue(owner, "call", reason, at)
+		f.issue(owner, "call", "unresolved", at)
 		return
 	}
 	f.Relations = append(f.Relations, contract.Relation{SourceID: owner, TargetID: target,

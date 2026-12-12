@@ -75,31 +75,19 @@ func (f *source) implements(actual, want types.Type) {
 	var matches []match
 	// Flattening loses duplicate embedded declarations and may omit
 	// unavailable requirements. Check every origin before committing edges.
-	visited := map[*types.Interface]bool{}
-	var complete func(*types.Interface) bool
-	complete = func(part *types.Interface) bool {
-		if visited[part] {
-			return true
+	complete := walkRequirements(iface, func(m *types.Func) bool {
+		sel := methods.Lookup(m.Pkg(), m.Name())
+		if sel == nil || f.conflicts[origin(sel.Obj())] || f.conflicts[m.Origin()] ||
+			!types.Identical(sel.Obj().Type(), m.Type()) || !resolved(m.Type()) || !resolved(sel.Obj().Type()) {
+			return false
 		}
-		visited[part] = true
-		for i := 0; i < part.NumExplicitMethods(); i++ {
-			m := part.ExplicitMethod(i)
-			sel := methods.Lookup(m.Pkg(), m.Name())
-			if sel == nil || f.conflicts[origin(sel.Obj())] || f.conflicts[m.Origin()] || !resolved(m.Type()) || !resolved(sel.Obj().Type()) {
-				return false
-			}
-			matches = append(matches, match{sel.Obj(), m})
-		}
-		for i := 0; i < part.NumEmbeddeds(); i++ {
-			elem := part.EmbeddedType(i)
-			nested, ok := elem.Underlying().(*types.Interface)
-			if !ok || !resolved(elem) || !complete(nested) {
-				return false
-			}
-		}
+		matches = append(matches, match{sel.Obj(), m})
 		return true
-	}
-	if !complete(iface) {
+	})
+	if !complete {
+		if f.selection != nil {
+			f.missingContext[f.currentPackage] = true
+		}
 		return
 	}
 	f.fact(f.typeID(v), f.typeID(t), "code.implements")
@@ -108,10 +96,43 @@ func (f *source) implements(actual, want types.Type) {
 	}
 }
 
+// Visit the original declarations, including different interfaces that
+// require the same method. go/types may keep only one after a conflict.
+func walkRequirements(iface *types.Interface, visit func(*types.Func) bool) bool {
+	visited := map[*types.Interface]bool{}
+	var walk func(*types.Interface) bool
+	walk = func(part *types.Interface) bool {
+		if visited[part] {
+			return true
+		}
+		visited[part] = true
+		for i := 0; i < part.NumExplicitMethods(); i++ {
+			if !visit(part.ExplicitMethod(i)) {
+				return false
+			}
+		}
+		for i := 0; i < part.NumEmbeddeds(); i++ {
+			elem := part.EmbeddedType(i)
+			nested, ok := elem.Underlying().(*types.Interface)
+			if !ok || !resolved(elem) || !walk(nested) {
+				return false
+			}
+		}
+		return true
+	}
+	return walk(iface)
+}
+
 // Follow type components, stopping at a named type's nominal identity.
 // Signature receivers are excluded: instantiated methods keep declaration
 // receivers while their parameter and result types are substituted.
 func resolved(t types.Type) bool {
+	return validType(t, false)
+}
+
+// A type parameter can be valid in a signature even though it does not
+// identify a concrete instantiation for an implementation edge.
+func validType(t types.Type, allowTypeParams bool) bool {
 	if t == nil {
 		return false
 	}
@@ -119,40 +140,40 @@ func resolved(t types.Type) bool {
 	case *types.Basic:
 		return x.Kind() != types.Invalid
 	case *types.TypeParam:
-		return false
+		return allowTypeParams
 	case *types.Named:
 		if x.Underlying() == types.Typ[types.Invalid] || x.TypeParams().Len() != x.TypeArgs().Len() {
 			return false
 		}
 		for i := 0; i < x.TypeArgs().Len(); i++ {
-			if !resolved(x.TypeArgs().At(i)) {
+			if !validType(x.TypeArgs().At(i), allowTypeParams) {
 				return false
 			}
 		}
 	case *types.Signature:
-		return resolved(x.Params()) && resolved(x.Results())
+		return validType(x.Params(), allowTypeParams) && validType(x.Results(), allowTypeParams)
 	case *types.Tuple:
 		for i := 0; i < x.Len(); i++ {
-			if !resolved(x.At(i).Type()) {
+			if !validType(x.At(i).Type(), allowTypeParams) {
 				return false
 			}
 		}
 	case *types.Map:
-		return resolved(x.Key()) && resolved(x.Elem())
+		return validType(x.Key(), allowTypeParams) && validType(x.Elem(), allowTypeParams)
 	case *types.Struct:
 		for i := 0; i < x.NumFields(); i++ {
-			if !resolved(x.Field(i).Type()) {
+			if !validType(x.Field(i).Type(), allowTypeParams) {
 				return false
 			}
 		}
 	case *types.Interface:
 		for i := 0; i < x.NumMethods(); i++ {
-			if !resolved(x.Method(i).Type()) {
+			if !validType(x.Method(i).Type(), allowTypeParams) {
 				return false
 			}
 		}
 	case interface{ Elem() types.Type }:
-		return resolved(x.Elem())
+		return validType(x.Elem(), allowTypeParams)
 	}
 	return true
 }
