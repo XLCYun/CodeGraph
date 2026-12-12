@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "BuildError",
+  "description": "构建整体失败时交给调用方的错误。成功返回的图不包含此对象。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["code", "message"],
+  "properties": {
+    "code": {
+      "enum": [
+        "invalid_request",
+        "unreadable_root",
+        "invalid_configuration",
+        "analysis_failed",
+        "invalid_graph"
+      ]
+    },
+    "message": { "type": "string", "pattern": "\\S" }
+  }
+}

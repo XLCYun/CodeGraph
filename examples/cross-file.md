@@ -1,8 +1,14 @@
-# 同名方法的跨文件解析
+# 从参数找到类型、实现和调用点
 
-三个类型各有一个名为 `Save` 的方法。只用[构建完成的图](graph.json)，就能从调用点找到对应的声明，再从声明反查调用点。
+[样例图](graph.json)对应同一个 Go 包的四个文件。最后一个调用故意拼错，用来验证单处错误不会影响已确认的关系。行首缩进均为一个制表符。
 
-以下四个文件属于同一个 Go 包。行首缩进是一个制表符。最后一处调用故意写错，用来检查分析器是否保留已确定的关系。
+`store.go`
+
+```go
+package app
+
+type Store interface{ Save() }
+```
 
 `disk.go`
 
@@ -24,38 +30,42 @@ type Memory struct{}
 func (Memory) Save() {}
 ```
 
-`store.go`
-
-```go
-package app
-
-type Store interface{ Save() }
-```
-
 `run.go`
 
 ```go
 package app
 
-func Run(d Disk, s Store) {
-	d.Save()
+func Run(s Store) {
 	s.Save()
+	local := s
+	local.Save()
+}
+
+func Start() {
+	d := Disk{}
+	d.Save()
+	Run(d)
+	Run(Memory{})
 	d.Missing()
 }
 ```
 
-## 从调用点找到声明
+## 从 `s.Save()` 往回找
 
-以下位置按 `[行, 列]` 表示，从 0 开始计数。把光标放在方法名上，先匹配图中的 `site`，再按 `targetId` 读取对象。
+下表中的 ID 为方便阅读而取名。实际使用时按 ID 查字典，不依赖命名规则。位置均从 0 起算。
 
-| `run.go` 中的位置 | 表达式 | 结果 |
+| 使用方想知道什么 | 在图中查看什么 | 本例结果 |
 | --- | --- | --- |
-| `[3, 3]` | `d.Save()` | `o2`，即 `Disk.Save`，声明在 `disk.go` 的 `[4, 12]`。 |
-| `[4, 3]` | `s.Save()` | `o6`，即 `Store.Save`，声明在 `store.go` 的 `[2, 22]`。 |
-| `[5, 3]` | `d.Missing()` | 在 `issues` 中找到 `unresolved`，没有指向任何方法的边。 |
+| `s` 在哪里声明？ | `run.go` 的 `[3, 1]` 命中 `code.reads`，用目标 ID 查对象 | `s` 是 `Run` 的参数，声明在 `[2, 9]` |
+| `s` 的类型是什么？ | 从 `s` 顺着 `code.has_type` 找目标 | `Store`，类型名写在 `run.go` 的 `[2, 11]`，声明在 `store.go` |
+| 哪些类型实现了 `Store`？ | 反查以 `store` 为目标的 `code.implements`，筛选来源类别 `type` | `Disk` 和 `Memory`。两次传参都经类型检查确认 |
+| 通过 `s` 调用了谁？ | 筛选 `kind = call` 且 `receiverId = s` 的边 | `Run` 中的 `[3, 3]` 调用 `Store.Save` |
+| `local` 的类型是什么？ | 从 `local` 顺着 `code.has_type` 找目标 | 也是 `Store`。该声明没有写出类型名，这条边没有 `site` |
+| `s` 在哪几处被读取？ | 反查目标为 `s` 的 `code.reads` | `s.Save()` 中的 `s` 和 `local := s` 右侧的 `s` |
+| 改动 `local.Save()` 影响哪个函数？ | 对照声明的 `extent`，取包含改动的最内层函数 | `Run`，范围从 `[2, 0]` 到 `[6, 1]` |
 
-## 从声明反查
+## 哪些结论不能从图中推出
 
-- 在 `disk.go` 的 `[4, 12]` 找到对象 `o2`。筛选 `targetId = o2`，得到 `run.go` 中从 `[3, 3]` 开始的那次调用。它的 `sourceId` 是 `o7`，即 `Run`。
-- 筛选 `sourceId = o7` 且 `kind = call`，得到 `o2` 和 `o6`。同一个来源在 `issues` 中还有一个未解析的调用点。
-- 筛选 `targetId = o4`，即 `Memory.Save`，得到空集。即使 `Memory` 满足 `Store` 接口，`s.Save()` 也不能证明这次调用会执行 `Memory.Save`。
+- `s.Save()` 和 `local.Save()` 静态绑定到同一个接口方法。接收者不同，两个调用点都要保留。图中有两个实现，也无法仅凭这些关系断定某次运行使用了哪一个。
+- `d.Save()` 的接收者具有具体类型 `Disk`，这次调用直接指向 `Disk.Save`。图中没有直接调用 `Memory.Save` 的记录。
+- `d.Missing()` 的 `d` 仍然绑定到局部变量。方法名在 `issues` 中有一条 `unresolved` 记录，不能据此生成一条调用边。

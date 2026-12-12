@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "BuildRequest",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["projectRoot"],
+  "properties": {
+    "projectRoot": {
+      "$ref": "#/$defs/path",
+      "description": "本次构建的源码根目录。相对路径以调用方工作目录为准。"
+    },
+    "configPath": {
+      "$ref": "#/$defs/path",
+      "description": "显式配置文件。相对路径以 projectRoot 为准，省略时尝试读取根目录的 codegraph.json。"
+    }
+  },
+  "$defs": {
+    "path": { "type": "string", "pattern": "\\S", "not": { "pattern": "\\u0000" } }
+  }
+}

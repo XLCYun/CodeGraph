@@ -1,74 +1,64 @@
 # CodeGraph
 
-给定一个项目目录，CodeGraph 一次性构建一张代码图。使用方拿到图后，可以从引用点跳到声明，也可以从声明反查引用和调用方。
+CodeGraph 把一份固定的项目源码构建成一张静态代码图。图中保留参数和局部变量的声明、可确定的静态类型、已知的类型实现关系，以及每个调用点的绑定结果或未解析原因。
 
-## 构建接口（草案）
+## 对外接口 · v1 草案
 
 ```text
-build({ projectRoot }) → CodeGraph
+build({ projectRoot, configPath? }) → CodeGraph
 ```
 
-输入只有项目根目录。构建期间，源码、项目配置和依赖保持不变。
+只需指定项目根目录。构建期间源码、配置和依赖保持不变。成功只返回一张图，整体失败时报告 `BuildError`。接口不规定 CLI、HTTP 或 SDK，也不要求运行查询服务。
 
-```json
-{ "projectRoot": "/work/demo" }
+| 契约 | 用途 | 样例 |
+| --- | --- | --- |
+| [BuildRequest](schema/build-request.schema.json) | `projectRoot` 必填，`configPath` 可选 | [最小请求](examples/build-request.json) |
+| [Configuration](schema/configuration.schema.json) | 可选的 `codegraph.json`，指定项目入口和已有环境。省略时自动发现 | [多项目配置](examples/codegraph.json) |
+| [CodeGraph](schema/codegraph.schema.json) | 一份包含 `objects`、`relations`、`issues` 的 JSON | [跨文件图](examples/graph.json) · [部分分析结果](examples/partial-graph.json) |
+| [BuildError](schema/build-error.schema.json) | 无法交付可信图时的错误码和说明 | [配置失败](examples/build-error.json) |
+
+## 一次方法调用需要保留什么
+
+```go
+func Run(s Store) {
+    s.Save()
+    local := s
+    local.Save()
+}
 ```
 
-成功时只返回一份 [CodeGraph JSON](examples/graph.json)。所有查询都由使用方在这张图上完成。源码改变后需重新构建，旧图的位置和对象 ID 只对原图有效。
+**参数和局部变量始终保留。** `s` 和 `local` 都属于 `Run`，各有自己的 ID、声明位置和读取位置。即使两个变量具有相同的静态类型，也能从调用记录中分辨使用了哪一个。
 
-| 字段 | 含义 |
+| 要表达的事实 | 样例图如何表示 |
 | --- | --- |
-| `objects` | 以对象 ID 为键的字典。每个对象给出种类、名称、声明位置和可选的所属对象 `parentId`。 |
-| `relations` | 语言语义能确定的有向关系。每条记录保留来源对象、目标对象、关系种类和引用位置。 |
-| `issues` | 无法确定目标的引用或影响分析的问题。保留原因和可用的位置，不生成猜测的目标。 |
+| `s` 是参数，`local` 是局部变量 | `kind` 分别为 `parameter`、`local_variable`，两个对象的 `parentId` 都是 `run` |
+| `s` 的类型是 `Store` | `s → store`，语义为 `code.has_type`，带签名中 `Store` 的位置 |
+| `local` 的类型也为 `Store` | `local → store`，同样是 `code.has_type`，类型由推断得到，没有直接的类型名位置 |
+| `Disk` 和 `Memory` 都实现了 `Store` | 从 `store` 反查 `code.implements`，得到两个已确认的类型 |
+| `Run` 两次调用了 `Store.Save` | 两条独立的 `call`，`receiverId` 分别为 `s` 和 `local` |
 
-字段结构见 [JSON Schema](schema/codegraph.schema.json)，术语见[术语表](GLOSSARY.md)。本接口只约定数据和语义，调用方式留给后续决定。
-
-正在讨论的[跨语言 Object 与 Relation 提案](proposals/01-object-relation/README.md)另附九门语言的示例和候选 Schema。下文仍描述当前草案。
-
-## 一条关系代表什么
-
-在[跨文件示例](examples/cross-file.md)中，`Run` 调用 `d.Save()`，参数 `d` 的类型是 `Disk`。下面这条记录把 `Run`（`o7`）里的调用点连到 `Disk.Save`（`o2`）。
+下面是 [run.go 示例](examples/cross-file.md)中第一次调用的完整记录。位置以示例文件为准。
 
 ```json
 {
-  "sourceId": "o7",
+  "sourceId": "run",
   "kind": "call",
-  "targetId": "o2",
+  "targetId": "storeSave",
+  "receiverId": "s",
   "site": { "file": "run.go", "start": [3, 3], "end": [3, 7] }
 }
 ```
 
-- **绑定依据**　按项目实际配置、作用域、导入和类型等语言规则确定目标。名称相同、路径相似或匹配分数高，都不足以建立关系。
-- **静态目标**　如果接收者的类型是接口 `Store`，则 `s.Save()` 指向 `Store.Save`。图不推断运行时会选中哪个实现。
-- **关系种类**　调用记作 `call`，其他显式引用记作 `reference`。一次调用只记一条 `call`，查全部引用时包含这两类。不同位置的调用分开保留。
-- **来源对象**　函数体内的调用归属最内层函数或方法，参数类型的引用归属参数，顶层引用可归属文件或模块。`sourceId` 指向这个来源对象。
-- **对象身份**　同名对象和不同重载各有独立 ID。同一对象的多个声明共用一个 ID。所有 `sourceId`、`targetId` 和 `parentId` 都必须能在 `objects` 中查到。
+实现列表不能证明某次执行会进入哪个具体方法。只有静态绑定能确定的目标才进入调用关系。不能确定目标时保留位置和原因，写入 `issues`。
 
-## 如何定位源码
+## 契约和验证
 
-`file` 是相对项目根目录的路径，使用 `/` 分隔。位置写作 `[行, 列]`，均从 0 开始，列按 UTF-16 码元计算。范围包含 `start`，不包含 `end`。制表符占一列。
+- [接口约定](docs/contract.md)说明项目发现、对象身份、关系方向、源码范围、分析缺口和失败行为。
+- [术语表](GLOSSARY.md)和[跨文件示例](examples/cross-file.md)说明如何从同一张图追踪声明、类型和引用。
+- [提案 01](proposals/01-object-relation/README.md)保留了最初的跨语言设计和[九门语言示例](proposals/01-object-relation/examples.md)。当前契约以本页链接的四份 Schema 和接口约定为准。
 
-`declarations` 记录声明名的范围，`site` 记录被引用的名字。例如 `d.Save()` 的 `d` 和 `Save` 各有自己的位置。已确认身份但项目内没有声明的外部对象使用空的 `declarations`，仍可被引用。
+本分支先确定数据接口和验收样例，尚未实现语言分析器。运行以下命令可检查 Schema、样例和跨对象约束。验证脚本使用 Python，构图引擎的实现语言待定。
 
-## 如何使用同一张图
-
-| 要回答的问题 | 使用方在图上的操作 |
-| --- | --- |
-| 这里指向哪个定义？ | 找到 `site` 覆盖该位置的关系，读取 `objects[targetId].declarations`。如果命中的是声明本身，直接取所属对象。 |
-| 哪些地方引用它？ | 按 `targetId` 找全部关系，保留每个 `site`。 |
-| 谁调用它？ | 在上述结果中只保留 `call`，按 `sourceId` 取调用方。 |
-| 它调用谁？ | 按 `sourceId` 找出 `call`，按 `targetId` 取被调用方。 |
-
-## 无法确定目标时
-
-保留其他已确认的关系。对无法绑定的引用点，只在 `issues` 中记录来源、位置、关系种类、原因和说明。查询时也要检查这些问题，避免把分析不完整误读为没有调用方。
-
-| `reason` | 含义 |
-| --- | --- |
-| `unresolved` | 找不到对应的对象。 |
-| `ambiguous` | 语言规则无法从多个候选对象中选出唯一目标。 |
-| `dynamic` | 只有在运行时才能确定目标，静态分析也无法确定对应的声明。 |
-| `missing_context` | 缺少配置、依赖等分析条件。影响整个模块时，可以省略具体引用点。 |
-
-如果项目根目录不可读或完全无法建立项目上下文，构建失败，不产出图。
+```sh
+uv run --with jsonschema python tests/test_contract.py
+```

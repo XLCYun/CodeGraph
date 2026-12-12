@@ -1,0 +1,29 @@
+{
+  "objects": {
+    "app": {
+      "language": "java", "category": "type", "kind": "class", "name": "App",
+      "declarations": [{ "file": "backend/src/App.java", "start": [0, 6], "end": [0, 9] }]
+    },
+    "main": {
+      "language": "typescript", "category": "callable", "kind": "function", "name": "main",
+      "declarations": [{ "file": "frontend/main.ts", "start": [0, 9], "end": [0, 13] }]
+    }
+  },
+  "relations": [],
+  "issues": [
+    {
+      "project": { "root": "backend", "language": "java", "projectFile": "pom.xml" },
+      "stage": "model",
+      "coverage": "declarations",
+      "reason": "missing_context",
+      "message": "缺少模块依赖清单，仅保留可确认的声明。"
+    },
+    {
+      "project": { "root": "tools", "language": "python" },
+      "stage": "environment",
+      "coverage": "none",
+      "reason": "missing_context",
+      "message": "指定的解释器不可用，未分析该项目。"
+    }
+  ]
+}
