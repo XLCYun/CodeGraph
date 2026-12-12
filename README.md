@@ -24,6 +24,8 @@ build({ projectRoot }) → CodeGraph
 
 字段结构见 [JSON Schema](schema/codegraph.schema.json)，术语见[术语表](GLOSSARY.md)。本接口只约定数据和语义，调用方式留给后续决定。
 
+正在讨论的[跨语言 Object 与 Relation 提案](proposals/01-object-relation/README.md)另附九门语言的示例和候选 Schema。下文仍描述当前草案。
+
 ## 一条关系代表什么
 
 在[跨文件示例](examples/cross-file.md)中，`Run` 调用 `d.Save()`，参数 `d` 的类型是 `Disk`。下面这条记录把 `Run`（`o7`）里的调用点连到 `Disk.Save`（`o2`）。
