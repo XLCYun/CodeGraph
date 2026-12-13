@@ -106,6 +106,12 @@
           "description": "相对于本项目 root 的入口文件。",
           "$ref": "#/$defs/relativePath"
         },
+        "callerEnvironment": {
+          "description": "启动进程时被 CLI 覆盖的临时目录变量的原值。空串表示不可用。",
+          "type": "object",
+          "propertyNames": {"enum": ["TMPDIR", "TEMP", "TMP"]},
+          "additionalProperties": {"type": "string", "not": {"pattern": "\\u0000"}}
+        },
         "environment": {
           "description": "本项目的工具或依赖路径。具体字段由语言适配器校验。",
           "type": "object",

@@ -138,25 +138,25 @@ func groupWorkspaces(requests []contract.Request, files []string) ([]contract.Re
 
 // Resolve against the declaring entry, leaving the original expression
 // untouched until that entry is selected for analysis.
-func environmentPath(root, entry, value string) (string, bool) {
+func environmentPath(root string, project contract.Project, value string) (string, bool) {
 	missing := false
 	value = envRef.ReplaceAllStringFunc(value, func(ref string) string {
-		v := os.Getenv(ref[2 : len(ref)-1])
+		v := project.EnvironmentVariable(ref[2 : len(ref)-1])
 		if v == "" {
 			missing = true
 		}
 		return v
 	})
 	if !filepath.IsAbs(value) {
-		value = filepath.Join(root, entry, value)
+		value = filepath.Join(root, project.Root, value)
 	}
 	return value, !missing
 }
 
 func sameEnvironment(root string, a, b contract.Project) bool {
 	return maps.EqualFunc(a.Environment, b.Environment, func(x, y string) bool {
-		left, leftOK := environmentPath(root, a.Root, x)
-		right, rightOK := environmentPath(root, b.Root, y)
+		left, leftOK := environmentPath(root, a, x)
+		right, rightOK := environmentPath(root, b, y)
 		if !leftOK || !rightOK {
 			// The same missing variable fails at the environment stage
 			// for this entry, without blocking unrelated projects.
@@ -174,7 +174,7 @@ func sameEnvironment(root string, a, b contract.Project) bool {
 func ResolveEnvironment(req *contract.Request) *contract.Failure {
 	resolved := make(map[string]string, len(req.Project.Environment))
 	for key, raw := range req.Project.Environment {
-		value, ok := environmentPath(req.ProjectRoot, req.Project.Root, raw)
+		value, ok := environmentPath(req.ProjectRoot, req.Project, raw)
 		if fi, err := os.Stat(value); !ok || err != nil || !fi.IsDir() {
 			return contract.Fail("analysis_failed", "指定的 Go 环境不可用。")
 		}

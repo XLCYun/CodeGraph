@@ -143,12 +143,43 @@ class RegistryTest(unittest.TestCase):
         self.assertEqual(self.build("--file", "app/run.go")["issues"], [])
         self.assertEqual(self.build(status=1)["code"], "analysis_failed")
 
+    def test_missing_planner_does_not_blame_unselected_projects(self):
+        self.add_project("ignored")
+        self.cached.unlink()
+        graph = self.build("--file", "app/run.go", "--file", "nested/run.sample")
+        issue, = graph["issues"]
+        self.assertEqual(issue["project"], {"root": ".", "language": "sample"})
+        self.assertEqual((issue["stage"], issue["coverage"]), ("environment", "none"))
+
     def test_invalid_plans_cannot_widen_or_drop_selections(self):
-        for mode in ("full", "extra", "duplicate", "bad-index", "bad-graph"):
+        for mode in ("full", "extra", "duplicate", "bad-index", "bad-graph", "oversized"):
             with self.subTest(mode=mode):
                 self.marker.write_text(mode)
                 result = self.build("--file", "app/run.go", "--file", "nested/run.sample", status=1)
                 self.assertEqual(result["code"], "invalid_graph")
+
+    def test_integer_plan_fields_accept_equivalent_json_numbers(self):
+        self.marker.write_text("decimal")
+        graph = self.build("--file", "nested/run.sample")
+        self.assertEqual(len(graph["objects"]), 3)
+
+    def test_unrepresentable_project_roots_cannot_become_diagnostics(self):
+        self.cached.unlink()
+        for name in ("C:other", "x\\y", " "):
+            with self.subTest(name=name):
+                marker = self.add_project(name)
+                self.assertEqual(self.build(status=2)["code"], "invalid_configuration")
+                marker.unlink()
+
+    def test_build_system_resolves_ambiguous_candidates(self):
+        (self.project / "sample.project").touch()
+        config = self.project / "codegraph.json"
+        config.write_text('{"projects":[{"root":"."}]}')
+        self.assertEqual(self.build(status=2)["code"], "invalid_configuration")
+        config.write_text('{"projects":[{"root":".","buildSystem":"go"}]}')
+        self.assertEqual({o["language"] for o in self.build()["objects"].values()}, {"go"})
+        config.write_text('{"projects":[{"root":".","buildSystem":"unknown"}]}')
+        self.assertEqual(self.build(status=2)["code"], "invalid_configuration")
 
     def test_planning_and_project_failures_are_isolated(self):
         for mode, stage in [("no-plan", "discovery"), ("fail", "analysis")]:
@@ -159,6 +190,10 @@ class RegistryTest(unittest.TestCase):
                 issue, = graph["issues"]
                 self.assertEqual((issue["project"]["root"], issue["coverage"], issue["stage"]),
                                  ("nested", "none", stage))
+                error = self.build("--file", "nested/run.sample", status=1)
+                for result in (issue, error):
+                    self.assertNotIn(str(self.project), result["message"])
+                    self.assertNotIn("secret-value", result["message"])
 
     def test_explicit_configuration_isolates_language_and_environment(self):
         config = self.project / "codegraph.json"
@@ -175,6 +210,7 @@ class RegistryTest(unittest.TestCase):
                        {"packs": [self.spec, self.spec]},
                        {"packs": [{**self.spec, "binarySha256": "not-a-digest"}]},
                        {"packs": [{**self.spec, "id": "../other"}]},
+                       {"packs": [{**self.spec, "buildSystems": {"sample": ["other.project"]}}]},
                        {"packs": [{**self.spec, "executable": "project-script"}]}):
             with self.subTest(change=change):
                 registry = self.root / "invalid.json"

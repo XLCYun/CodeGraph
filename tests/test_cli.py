@@ -731,6 +731,42 @@ func Run(stores []Store) {
         (self.root / "codegraph.json").write_text('{"projects":[{"root":".","projectFile":"go.mod"}]}')
         self.assertFalse(self.call("build", ".", "--offline")["issues"])
 
+    def test_unusable_workspace_marker_never_falls_back_to_module(self):
+        self.module("package demo\nfunc Run() {}\n")
+        cfg = self.root / "codegraph.json"
+        with tempfile.TemporaryDirectory() as outside:
+            target = Path(outside) / "go.work"
+            target.write_text("go 1.23.0\nuse .\n")
+            (self.root / "go.work").symlink_to(target)
+            for project in (None, {"root": "."}, {"root": ".", "language": "go"}):
+                if project:
+                    cfg.write_text(json.dumps({"projects": [project]}))
+                self.assertEqual(self.call("build", ".", "--offline", status=2)["code"],
+                                 "invalid_configuration")
+            target.unlink()
+            self.assertEqual(self.call("build", ".", "--offline", status=2)["code"],
+                             "invalid_configuration")
+            cfg.write_text('{"projects":[{"root":".","projectFile":"go.mod"}]}')
+            self.assertFalse(self.call("build", ".", "--offline")["issues"])
+
+    def test_config_uses_caller_temp_paths_even_when_children_are_isolated(self):
+        self.module("package demo\nfunc Run() {}\n")
+        scratch = self.root / "caller"
+        (scratch / "cache").mkdir(parents=True)
+        config = self.root / "codegraph.json"
+        for name in ("TMPDIR", "TEMP", "TMP"):
+            with self.subTest(name=name), patch.dict(os.environ, {name: str(scratch)}):
+                ref = "${" + name + "}"
+                project = {"root": ".", "environment": {"goModCache": ref + "/cache"}}
+                config.write_text(json.dumps({"projects": [project]}))
+                self.assertFalse(self.call("build", ".", "--offline")["issues"])
+                del os.environ[name]
+                project["environment"]["goModCache"] = ref
+                config.write_text(json.dumps({"projects": [project]}))
+                self.assertEqual(self.call("build", ".", "--offline", status=1)["code"],
+                                 "analysis_failed")
+                self.assertFalse(list(scratch.glob("codegraph-*")))
+
     def test_offline_with_real_archived_pack(self):
         import hashlib
         import sys

@@ -42,7 +42,7 @@ func plan(ctx context.Context, groups []candidates, o options) ([]task, *contrac
 			if ctx.Err() != nil || failure.Code != "analysis_failed" || len(groups) == 1 {
 				return nil, failure
 			}
-			for _, p := range g.input.Projects {
+			for _, p := range g.failureScopes() {
 				tasks = append(tasks, task{req: contract.Request{Project: p}, stage: stage, failure: failure})
 			}
 			continue
@@ -50,6 +50,23 @@ func plan(ctx context.Context, groups []candidates, o options) ([]task, *contrac
 		tasks = append(tasks, planned...)
 	}
 	return tasks, nil
+}
+
+// Without a plan the CLI cannot infer which project owns a requested file.
+// A sibling workspace may own it, even if a module is closer on disk.
+func (g candidates) failureScopes() []contract.Project {
+	projects := g.input.Projects
+	if g.input.Files == nil || len(projects) == 1 {
+		return projects
+	}
+	scope := contract.Project{Root: ".", Language: projects[0].Language}
+	for _, p := range projects[1:] {
+		if p.Language != scope.Language {
+			scope.Language = ""
+			break
+		}
+	}
+	return []contract.Project{scope}
 }
 
 func (g candidates) jobs(ctx context.Context, path string, timeout time.Duration) ([]task, *contract.Failure) {

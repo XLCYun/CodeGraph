@@ -3,6 +3,7 @@
   "version": "0.1.0-rc.2",
   "languages": ["go"],
   "markers": ["go.work", "go.mod"],
+  "buildSystems": {"go": ["go.work", "go.mod"]},
   "stopAt": "go.work",
   "suffixes": [".go"],
   "skipDirectories": ["vendor", "node_modules", "testdata"],

@@ -16,16 +16,17 @@ type Registry struct {
 }
 
 type Spec struct {
-	ID              string   `json:"id"`
-	Version         string   `json:"version"`
-	Languages       []string `json:"languages"`
-	Markers         []string `json:"markers"`
-	StopAt          string   `json:"stopAt,omitempty"`
-	SkipDirectories []string `json:"skipDirectories,omitempty"`
-	SkipPrefixes    []string `json:"skipPrefixes,omitempty"`
-	Suffixes        []string `json:"suffixes"`
-	BinarySHA       string   `json:"binarySha256"`
-	ArchiveSHA      string   `json:"archiveSha256"`
+	ID              string              `json:"id"`
+	Version         string              `json:"version"`
+	Languages       []string            `json:"languages"`
+	Markers         []string            `json:"markers"`
+	BuildSystems    map[string][]string `json:"buildSystems,omitempty"`
+	StopAt          string              `json:"stopAt,omitempty"`
+	SkipDirectories []string            `json:"skipDirectories,omitempty"`
+	SkipPrefixes    []string            `json:"skipPrefixes,omitempty"`
+	Suffixes        []string            `json:"suffixes"`
+	BinarySHA       string              `json:"binarySha256"`
+	ArchiveSHA      string              `json:"archiveSha256"`
 }
 
 func ParseRegistry(data []byte, target string) (Registry, error) {
@@ -42,6 +43,13 @@ func ParseRegistry(data []byte, target string) (Registry, error) {
 			return Registry{}, errors.New("duplicate pack or unknown stop marker")
 		}
 		ids[s.ID] = true
+		for _, markers := range s.BuildSystems {
+			for _, marker := range markers {
+				if !slices.Contains(s.Markers, marker) {
+					return Registry{}, errors.New("unknown build system marker")
+				}
+			}
+		}
 		for _, lang := range s.Languages {
 			if languages[lang] {
 				return Registry{}, errors.New("multiple packs registered for a language")

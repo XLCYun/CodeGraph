@@ -60,13 +60,16 @@ func configure(o options, registry pack.Registry) ([]candidates, *contract.Failu
 	if len(config.Projects) == 0 {
 		for i := range groups {
 			if err := groups[i].discover(); err != nil {
+				if errors.Is(err, errEntry) {
+					return nil, invalid
+				}
 				return nil, unreadable
 			}
 		}
 	} else {
 		for _, p := range config.Projects {
 			rel, ok := contract.Within(root, filepath.Join(root, p.Root))
-			if !ok {
+			if !ok || !contract.NormalizedPath(rel) {
 				return nil, invalid
 			}
 			p.Root = rel
@@ -76,7 +79,10 @@ func configure(o options, registry pack.Registry) ([]candidates, *contract.Failu
 				if p.Language != "" && !slices.Contains(g.spec.Languages, p.Language) {
 					continue
 				}
-				entry := g.entry(rel, p.ProjectFile)
+				entry, err := g.entry(p)
+				if err != nil {
+					return nil, invalid
+				}
 				if entry == "" {
 					continue
 				}
@@ -94,6 +100,7 @@ func configure(o options, registry pack.Registry) ([]candidates, *contract.Failu
 				return nil, invalid
 			}
 			in := &groups[match].input
+			candidate.CallerEnvironment = callerEnvironment(candidate.Environment)
 			in.Projects = append(in.Projects, candidate)
 		}
 	}
@@ -112,19 +119,32 @@ func configure(o options, registry pack.Registry) ([]candidates, *contract.Failu
 	return selected, nil
 }
 
-func (g candidates) entry(dir, explicit string) string {
+var errEntry = errors.New("invalid project entry")
+
+func (g candidates) entry(p contract.Project) (string, error) {
 	for _, marker := range g.spec.Markers {
-		if explicit != "" && explicit != marker {
+		if p.ProjectFile != "" && p.ProjectFile != marker {
 			continue
 		}
-		path := filepath.Join(g.input.ProjectRoot, dir, marker)
-		if fi, err := os.Stat(path); err == nil && fi.Mode().IsRegular() {
-			if _, ok := contract.Within(g.input.ProjectRoot, path); ok {
-				return marker
-			}
+		if p.BuildSystem != "" && !slices.Contains(g.spec.BuildSystems[p.BuildSystem], marker) {
+			continue
 		}
+		path := filepath.Join(g.input.ProjectRoot, p.Root, marker)
+		// Only an absent marker permits falling back to a lower priority one.
+		if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+			continue
+		} else if err != nil {
+			return "", errEntry
+		}
+		if _, ok := contract.Within(g.input.ProjectRoot, path); !ok {
+			return "", errEntry
+		}
+		if fi, err := os.Stat(path); err != nil || !fi.Mode().IsRegular() {
+			return "", errEntry
+		}
+		return marker, nil
 	}
-	return ""
+	return "", nil
 }
 
 // A stop marker affects only its pack. Other languages can have projects
@@ -152,8 +172,17 @@ func (g *candidates) discover() error {
 		if err != nil {
 			return err
 		}
-		if file := g.entry(rel, ""); file != "" {
-			g.input.Projects = append(g.input.Projects, contract.Project{Root: filepath.ToSlash(rel), Language: g.spec.Languages[0], ProjectFile: file})
+		p := contract.Project{Root: filepath.ToSlash(rel), Language: g.spec.Languages[0]}
+		file, err := g.entry(p)
+		if err != nil {
+			return err
+		}
+		if file != "" {
+			if !contract.NormalizedPath(p.Root) {
+				return errEntry
+			}
+			p.ProjectFile = file
+			g.input.Projects = append(g.input.Projects, p)
 			if file == g.spec.StopAt {
 				return filepath.SkipDir
 			}
@@ -166,23 +195,11 @@ func (g *candidates) discover() error {
 // planner must still authorize every file against its own project model.
 func routeFiles(root string, groups []candidates, files []string) *contract.Failure {
 	invalid := contract.Fail("invalid_request", "指定文件必须位于项目内并匹配唯一的语言支持包。")
-	seen := map[string]bool{}
-	for _, name := range files {
-		name = filepath.ToSlash(name)
-		if !filepath.IsLocal(name) || strings.Contains("/"+name+"/", "/../") || strings.ContainsAny(name, "\\\x00") {
-			return invalid
-		}
-		rel, ok := contract.Within(root, filepath.Join(root, name))
-		if !ok {
-			return invalid
-		}
-		if seen[rel] {
-			continue
-		}
-		seen[rel] = true
-		if info, err := os.Stat(filepath.Join(root, rel)); err != nil || !info.Mode().IsRegular() {
-			return invalid
-		}
+	paths, ok := contract.SourceFiles(root, files)
+	if !ok {
+		return invalid
+	}
+	for _, rel := range paths {
 		match := -1
 		for i, g := range groups {
 			if len(g.input.Projects) == 0 {

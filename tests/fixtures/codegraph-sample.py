@@ -10,12 +10,13 @@ root = Path(req["projectRoot"])
 
 
 def fail():
-    print(json.dumps({"code": "analysis_failed", "message": "Sample not available."}), file=sys.stderr)
+    print(json.dumps({"code": "analysis_failed", "message": f"{root}: secret-value"}), file=sys.stderr)
     sys.exit(1)
 
 
 if req.get("operation") == "plan":
     jobs = []
+    protocol = 1
     for i, project in enumerate(req["projects"]):
         assert project["language"] == "sample" and project["projectFile"] == "sample.project"
         directory = project["root"]
@@ -23,6 +24,10 @@ if req.get("operation") == "plan":
         if marker == "no-plan":
             fail()
         job = {"projectIndex": i}
+        if marker == "oversized":
+            sys.stdout.write(" " * (17 << 20))
+        if marker == "decimal":
+            protocol, job["projectIndex"] = 1.0, float(i)
         if "files" in req:
             files = [f for f in req["files"] if str(Path(f).parent) == directory]
             if not files:
@@ -37,7 +42,7 @@ if req.get("operation") == "plan":
         if marker == "duplicate":
             jobs.append(job)
         jobs.append(job)
-    print(json.dumps({"protocol": 1, "jobs": jobs}))
+    print(json.dumps({"protocol": protocol, "jobs": jobs}))
     sys.exit()
 
 project = req["project"]
