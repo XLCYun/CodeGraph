@@ -33,7 +33,7 @@ func build(ctx context.Context, tasks []task, timeout time.Duration, out io.Writ
 		return storageFailure()
 	}
 	defer merged.Close()
-	success := 0
+	usable := false
 	for i, t := range tasks {
 		req, failure := t.req, t.failure
 		if failure == nil {
@@ -63,12 +63,13 @@ func build(ctx context.Context, tasks []task, timeout time.Duration, out io.Writ
 		if len(tasks) > 1 {
 			prefix = strconv.Itoa(i) + "/"
 		}
-		if err := validateProject(ctx, file, req, merged, prefix); err != nil {
+		ok, err := validateProject(ctx, file, req, merged, prefix)
+		if err != nil {
 			return err
 		}
-		success++
+		usable = usable || ok
 	}
-	if success == 0 {
+	if !usable {
 		return contract.Fail("analysis_failed", "所有项目均未产生可信的分析结果。")
 	}
 	if ctx.Err() != nil {
@@ -80,37 +81,42 @@ func build(ctx context.Context, tasks []task, timeout time.Duration, out io.Writ
 	return nil
 }
 
-func validateProject(ctx context.Context, file *os.File, req contract.Request, merged *contract.Spool, prefix string) *contract.Failure {
+func validateProject(ctx context.Context, file *os.File, req contract.Request, merged *contract.Spool, prefix string) (bool, *contract.Failure) {
 	if _, err := file.Seek(0, io.SeekStart); err != nil {
-		return storageFailure()
+		return false, storageFailure()
 	}
 	checker := contract.NewChecker(req.ProjectRoot, req.Files...)
 	sink := &projectSink{checker: checker, merged: merged, prefix: prefix}
 	err := schema.ScanGraph(ctx, file, sink)
 	if ctx.Err() != nil {
-		return contract.Fail("analysis_failed", "分析已取消。")
+		return false, contract.Fail("analysis_failed", "分析已取消。")
 	}
 	if _, ok := err.(*os.PathError); ok {
-		return storageFailure()
+		return false, storageFailure()
 	}
 	if err != nil || checker.Finish() != nil {
-		return invalidGraph()
+		return false, invalidGraph()
 	}
-	return nil
+	// A genuinely empty project succeeds. Diagnostics alone do not make
+	// an otherwise unavailable project a usable analysis result.
+	return sink.hasObjects || !sink.hasIssues, nil
 }
 
 // Verify all references in each child's own namespace. Disjoint prefixes
 // preserve uniqueness and prevent references from crossing projects.
 type projectSink struct {
-	checker *contract.Checker
-	merged  *contract.Spool
-	prefix  string
+	checker    *contract.Checker
+	merged     *contract.Spool
+	prefix     string
+	hasObjects bool
+	hasIssues  bool
 }
 
 func (s *projectSink) Object(id string, o *contract.Object) error {
 	if err := s.checker.Object(id, o); err != nil {
 		return err
 	}
+	s.hasObjects = true
 	if o.ParentID != "" {
 		o.ParentID = s.prefix + o.ParentID
 	}
@@ -133,6 +139,7 @@ func (s *projectSink) Issue(i *contract.Issue) error {
 	if err := s.checker.Issue(i); err != nil {
 		return err
 	}
+	s.hasIssues = true
 	if i.SourceID != "" {
 		i.SourceID = s.prefix + i.SourceID
 	}

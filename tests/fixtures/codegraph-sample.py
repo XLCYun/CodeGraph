@@ -54,6 +54,14 @@ if mode == "fail":
 if mode == "bad-graph":
     print("{}")
     sys.exit()
+if mode in ("empty", "no-coverage"):
+    issues = []
+    if mode == "no-coverage":
+        scope = {k: project[k] for k in ("root", "language", "projectFile")}
+        issues.append({"project": scope, "stage": "analysis", "coverage": "none",
+                       "reason": "missing_context", "message": "Missing project context."})
+    print(json.dumps({"objects": {}, "relations": [], "issues": issues}))
+    sys.exit()
 file = (directory / "run.sample").as_posix()
 assert "files" not in req or req["files"] == [file]
 assert (root / file).read_text() == "Main s.Save()"

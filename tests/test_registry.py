@@ -138,6 +138,20 @@ class RegistryTest(unittest.TestCase):
                          ("nested", "sample", "environment", "missing_context", "none"))
         self.assertEqual(self.build("--file", "nested/run.sample", status=1)["code"], "analysis_failed")
 
+    def test_empty_project_is_distinct_from_no_coverage(self):
+        only_sample = ("--file", "nested/run.sample")
+        self.marker.write_text("empty")
+        self.assertEqual(self.build(*only_sample), {"objects": {}, "relations": [], "issues": []})
+        self.marker.write_text("no-coverage")
+        self.assertEqual(self.build(*only_sample, status=1)["code"], "analysis_failed")
+        graph = self.build()
+        self.assertEqual({o["language"] for o in graph["objects"].values()}, {"go"})
+        issue, = graph["issues"]
+        self.assertEqual((issue["project"]["root"], issue["coverage"]), ("nested", "none"))
+        self.add_project("another").write_text("no-coverage")
+        self.assertEqual(self.build(*only_sample, "--file", "another/run.sample", status=1)["code"],
+                         "analysis_failed")
+
     def test_tampering_is_fatal_only_for_requested_packs(self):
         self.cached.write_bytes(b"tampered")
         self.assertEqual(self.build("--file", "app/run.go")["issues"], [])
