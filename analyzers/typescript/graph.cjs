@@ -209,21 +209,24 @@ function projectGraph(root, configs, files) {
     // Instances are keyed by compiler type identity within this Program.
     // Their printed spelling is for display only.
     const instances = new Map();
-    function namedType(type, base) {
-      const args = type.aliasTypeArguments ?? (type.objectFlags & ts.ObjectFlags.Reference
-        ? checker.getTypeArguments(type) : []);
+    function namedType(type, base, ref) {
+      // Type aliases such as Id<T> = T may already have been reduced to a
+      // primitive. Preserve the arguments from the explicit type reference.
+      const args = ref?.typeArguments?.map(arg => checker.getTypeFromTypeNode(arg)) ??
+        type.aliasTypeArguments ?? (type.objectFlags & ts.ObjectFlags.Reference ? checker.getTypeArguments(type) : []);
       const ctor = objects[base].kind === 'class' && (type.objectFlags & ts.ObjectFlags.Anonymous);
       if (!ctor && !args.length) return base;
-      if (!instances.has(type)) {
+      const key = JSON.stringify([base, type.id, ...args.map(arg => arg.id)]);
+      if (!instances.has(key)) {
         const id = 'type/' + nextType++;
-        const display = checker.typeToString(type);
+        const display = ref?.typeArguments ? ref.getText() : checker.typeToString(type);
         objects[id] = {language: objects[base].language, category: 'type',
           kind: ctor ? 'constructor_type' : 'generic_instance', name: display.includes('import(') ? null : display,
           origin: 'implicit', declarations: []};
-        instances.set(type, id);
+        instances.set(key, id);
         edge(id, base, ctor ? 'typescript.constructor_of' : 'typescript.generic_type');
       }
-      return instances.get(type);
+      return instances.get(key);
     }
     function emitType(d, id) {
       if (!typedValue(d) || !d.name) return;
@@ -231,7 +234,7 @@ function projectGraph(root, configs, files) {
         const ref = d.type.typeName;
         const base = typeTarget(ref);
         const at = ts.isQualifiedName(ref) ? ref.right : ref;
-        if (base) edge(id, namedType(checker.getTypeFromTypeNode(d.type), base), 'code.has_type', at);
+        if (base) edge(id, namedType(checker.getTypeFromTypeNode(d.type), base, d.type), 'code.has_type', at);
         else issue(id, 'reference', at, 'unresolved');
         return;
       }
@@ -273,11 +276,28 @@ function projectGraph(root, configs, files) {
       function callProblem(expr) {
         const direct = importProblem(expr);
         if (direct) return direct;
+        if (ts.isIdentifier(expr)) {
+          const d = declaration(symbol(expr));
+          if (d && ts.isVariableDeclaration(d) && d.initializer && !d.type) expr = ts.skipOuterExpressions(d.initializer);
+        }
         if (!ts.isCallExpression(expr)) return;
         const d = checker.getResolvedSignature(expr)?.declaration;
         if (d?.type && ts.isTypeReferenceNode(d.type) && !fileOf(d.getSourceFile()).name) {
           return importProblem(d.type.typeName);
         }
+      }
+      function recoverySignature(signature, args) {
+        if (!signature) return false;
+        if (signature.flags & ts.SignatureFlags.IsSignatureCandidateForOverloadFailure) return true;
+        // For a generic overload the compiler may select a candidate without
+        // the recovery flag, even when JavaScript diagnostics are disabled.
+        if (!signature.target?.typeParameters || !args || args.some(ts.isSpreadElement)) return false;
+        return args.some((arg, i) => {
+          const param = signature.parameters[i];
+          if (!param || param.valueDeclaration?.dotDotDotToken) return false;
+          return !checker.isTypeAssignableTo(checker.getTypeAtLocation(arg),
+            checker.getTypeOfSymbolAtLocation(param, arg));
+        });
       }
       function call(n, from) {
         const expr = ts.skipOuterExpressions(n.expression);
@@ -299,15 +319,14 @@ function projectGraph(root, configs, files) {
           }
           return true;
         });
-        const recovered = signature?.flags & ts.SignatureFlags.IsSignatureCandidateForOverloadFailure;
-        if (recovered || errors.length) {
+        if (errors.length || recoverySignature(signature, n.arguments)) {
           const reason = errors.some(e => [2307, 7016].includes(e.code)) ? 'missing_context' : 'unresolved';
           issue(from, 'call', at, reason);
         } else {
           let to;
           if (!checker.getTypeAtLocation(expr).isUnion()) {
-            to = object(signature?.declaration);
-            if (!to && signature && ts.isNewExpression(n)) to = defaultConstructor(expr);
+            if (signature && ts.isNewExpression(n)) to = defaultConstructor(expr);
+            if (!to) to = object(signature?.declaration);
           }
           if (to) {
             const receiver = member && (ts.isIdentifier(receiverExpr) || ts.isPropertyAccessExpression(receiverExpr))
@@ -362,9 +381,9 @@ function projectGraph(root, configs, files) {
           for (const base of n.types) {
             const at = base.expression.name ?? base.expression;
             used.add(at);
-            const to = typeTarget(base.expression);
-            const compatible = checker.isTypeAssignableTo(
-              checker.getTypeAtLocation(n.parent), checker.getTypeAtLocation(base));
+            const baseType = checker.getTypeAtLocation(base);
+            const to = typeTarget(base.expression) ?? object(typeDeclaration(baseType.getSymbol()));
+            const compatible = checker.isTypeAssignableTo(checker.getTypeAtLocation(n.parent), baseType);
             if (to && compatible && !errorsAt(base).length) {
               edge(object(n.parent), to, semantic, at);
             } else issue(object(n.parent), 'reference', at, 'unresolved');

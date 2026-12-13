@@ -242,7 +242,7 @@ class TypeScriptTest(unittest.TestCase):
     def test_type_namespace_and_incomplete_external_signature(self):
         self.write("tsconfig.json", '{"compilerOptions":{"skipLibCheck":true,"module":"esnext","moduleResolution":"bundler"}}')
         self.write("main.ts", 'import { load } from "lib";\nclass C { public constructor(){} }\n'
-                   'export function f(d: Date):Date {const x=d; load().go(); return x}')
+                   'export function f(d: Date):Date {const x=d; load().go(); const tmp=load(); tmp.go(); return x}')
         self.write("node_modules/lib/index.d.ts", 'import { T } from "absent"; export function load(): T')
         self.build()
         types = {self.objects[e["sourceId"]]["name"]: e["targetId"] for e in self.edges
@@ -252,12 +252,31 @@ class TypeScriptTest(unittest.TestCase):
         self.assertIn(types["d"], [e["targetId"] for e in self.edges if e.get("semantic") == "code.type_use"])
         self.assertEqual(self.objects[self.named("constructor")]["declarations"][0]["start"], [1, 17])
         self.assertIn("partial", [i.get("coverage") for i in self.issues])
-        self.assertIn("missing_context", [i["reason"] for i in self.issues if i.get("kind") == "call"])
+        self.assertEqual(["missing_context"] * 2, [i["reason"] for i in self.issues if i.get("kind") == "call"])
 
     def test_suppressed_overload_failure(self):
         self.write("jsconfig.json", "{}")
-        self.write("lib.d.ts", "export function f(x:string):void; export function f(x:number):void")
-        self.write("main.js", 'import { f } from "./lib";\nf(true);\nf(42);')
+        self.write("lib.d.ts", "export function f(x:string):void; export function f(x:number):void;\n"
+                   "export function g<T extends string>(x:T):void; export function g<T extends number>(x:T):void")
+        self.write("main.js", 'import { f, g } from "./lib";\nf(true);\nf(42);\ng(true);\ng("ok");')
         self.build()
-        self.assertEqual([e["site"]["start"] for e in self.edges if e["kind"] == "call"], [[2, 0]])
-        self.assertIn("unresolved", [i["reason"] for i in self.issues if i.get("kind") == "call"])
+        self.assertEqual([e["site"]["start"] for e in self.edges if e["kind"] == "call"], [[2, 0], [4, 0]])
+        self.assertEqual(["unresolved"] * 2, [i["reason"] for i in self.issues if i.get("kind") == "call"])
+
+    def test_inherited_constructor_and_type_aliases(self):
+        self.write("tsconfig.json", "{}")
+        self.write("lib.ts", 'class Base {constructor(x:number){}} const Parent=Base;\n'
+                   'export class Child extends Parent {}')
+        self.write("main.ts", 'import {Child} from "./lib"; new Child(1);\n'
+                   'type Id<T> = T; function f(a:Id<number>, b:Id<string>){}')
+        self.build("main.ts")
+        call, = [self.objects[e["targetId"]] for e in self.edges if e["kind"] == "call"]
+        self.assertEqual(call["parentId"], self.named("Child"))
+        self.assertEqual(call["origin"], "implicit")
+        self.assertNotIn("Base", [obj["name"] for obj in self.objects.values()])
+        types = {self.objects[e["sourceId"]]["name"]: e["targetId"] for e in self.edges
+                 if e.get("semantic") == "code.has_type"}
+        self.assertNotEqual(types["a"], types["b"])
+        self.build()
+        self.assertEqual([e["targetId"] for e in self.edges if e.get("semantic") == "code.extends"],
+                         [self.named("Base")])
