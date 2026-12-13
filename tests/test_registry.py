@@ -249,12 +249,19 @@ class RegistryTest(unittest.TestCase):
                     self.assertNotIn(str(value), issue["message"])
 
     def test_builder_rejects_untrusted_or_inconsistent_metadata(self):
+        digest = self.spec["binarySha256"]
+        go = self.registry["packs"][0]
         for change in ({"platform": "other_cpu"}, {"protocol": 99},
                        {"packs": [self.spec, self.spec]},
                        {"packs": [{**self.spec, "binarySha256": "not-a-digest"}]},
                        {"packs": [{**self.spec, "id": "../other"}]},
                        {"packs": [{**self.spec, "buildSystems": {"sample": ["other.project"]}}]},
-                       {"packs": [{**self.spec, "executable": "project-script"}]}):
+                       {"packs": [{**self.spec, "executable": "project-script"}]},
+                       {"packs": [{**self.spec, "resources": {"../helper": digest}}]},
+                       {"packs": [{**self.spec, "resources": {"codegraph-sample": digest}}]},
+                       {"packs": [go, {**self.spec, "resources": {"codegraph-go": digest}}]},
+                       {"packs": [{**go, "resources": {"shared/go": digest}},
+                                  {**self.spec, "resources": {"SHARED/lib": digest}}]}):
             with self.subTest(change=change):
                 registry = self.root / "invalid.json"
                 registry.write_text(json.dumps({**self.registry, **change}))

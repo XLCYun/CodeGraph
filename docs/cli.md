@@ -39,7 +39,15 @@ bin/codegraph build ./demo --file run.go --file=save.go --offline > review-both.
 - 路径相对 `projectRoot`，可跨包、模块和工作区，重复路径自动去重。CLI 接受开头的 `./`，转成规范相对路径后发送给支持包。路径中的空段、`.`、`..` 或结尾的斜杠均无效。配置中的项目范围依然有效。CLI 只启动包含所选文件的项目入口。Go 工具链只以对应包为加载入口，仍读取同包文件及依赖，以便确定类型、接收者和调用目标。
 - 只从选中文件提取带源码位置的关系和诊断。对直接涉及的其他项目内声明及其必要的父对象，保留名称位置和 `parentId`，用 `extensions["code.declaration_only"] = true` 标识。它们没有展开的函数体和局部变量。类型检查仍可提供选中代码能证明的结构关系，缺失的必要上下文仍可产生项目级问题。
 - 文件选择适合检查改动代码使用了什么。它不搜索其他文件里的调用方。审查公共接口变更时，需用全量图反查调用方。调用方自行提供当前快照里的文件列表，CLI 不读取 Git diff。
-- 传入现存的普通 `.go` 文件。绝对路径、`..`、越界链接、目录、测试文件、vendor、未选项目或被当前构建条件排除的文件会导致 `invalid_request`，退出码为 2。CI 从变更清单取值时要过滤已删除文件和不符合构建条件的文件。清单为空时跳过任务，省略所有 `--file` 会触发全量分析。
+- 传入所选项目的普通源码文件。绝对路径、`..`、越界链接、目录和被构建条件排除的文件会导致 `invalid_request`，退出码为 2。Go 当前排除测试文件和 vendor，TypeScript 与 JavaScript 遵循编译器项目范围。CI 从变更清单取值时要过滤已删除文件和不符合构建条件的文件。清单为空时跳过任务，省略所有 `--file` 会触发全量分析。
+
+## TypeScript 和 JavaScript 输入
+
+使用 `python3 tools/build_typescript.py --with-go` 构建混合版。按 `tsconfig.json`、`jsconfig.json` 的顺序发现入口。共享的支持包加载本地配置、项目引用和已有类型声明。参见[配置、源码范围与语义](typescript.md)。同一次调用可选择多个包的源码。
+
+```sh
+bin/codegraph build ./demo --offline --file server/run.go --file web/index.ts --file web/helper.js
+```
 
 ## 当前的 Go 输入范围
 
@@ -103,10 +111,10 @@ CLI 从构建时嵌入的[平台注册清单](../schema/protocol/registry.schema
 
 运行 `go run ./tools/build` 会在 `bin/` 写入两个程序，在 `dist/` 写入当前主机的语言包，并将支持包和可执行文件的 SHA-256 固定到 CLI 中。直接单独编译主程序会缺少校验数据。本地开发请使用同一次构建的两个文件。预发布版 CLI 锁定了对应平台的线上制品。
 
-1. CLI 先校验同目录的程序，再查看用户缓存中的 `codegraph/analyzers/<id>/<version>/<os>_<arch>/<binary-sha256>/`。本地文件被篡改时拒绝启动。
-2. 两处都没有时，默认从 [GitHub Releases](https://github.com/XLCYun/CodeGraph/releases) 的精确标签 `analyzer-<id>-v<version>` 获取主机对应的制品。当前开发版使用尚未发布的 `0.1.0-rc.2`，本地请配套构建。`--offline` 跳过下载，其他包能产出结果时报告缺口，全部不可用时返回 `analysis_failed`。仓库配置不能更改下载地址。下载超时 1 分钟。
-3. 校验压缩包摘要、唯一的普通文件及其名称、程序摘要。压缩包限 64 MiB，程序限 128 MiB。校验通过后原子写入缓存，再启动。下载、校验或安装失败时保留原包。本机测试用模拟 HTTP 响应覆盖损坏归档。公开下载的复核方式见[分发文档](../proposals/go-analyzer/distribution.md)。
+1. CLI 先校验同目录的程序和资源，再按[清单与缓存规则](analyzer-protocol.md#构建和安装)查看用户缓存。文件被篡改时拒绝启动。
+2. 两处都没有时，默认从 [GitHub Releases](https://github.com/XLCYun/CodeGraph/releases) 的精确标签 `analyzer-<id>-v<version>` 获取主机对应的制品。开发包尚未发布，本地请配套构建。`--offline` 跳过下载，其他包能产出结果时报告缺口，全部不可用时返回 `analysis_failed`。仓库配置不能更改下载地址。下载超时 1 分钟。
+3. 下载时将归档流式写入临时文件并计算 SHA-256。核对成功后逐文件解压和校验，在同一文件系统内原子安装整个目录。没有固定的归档或程序大小上限。安装期间需留出归档与解压文件同时存在的磁盘空间。公开 Go 版的复核方式见[分发文档](../proposals/go-analyzer/distribution.md)。
 
 ## 交付顺序
 
-[四文件对照测试](../examples/cross-file.md)已经走通 CLI 与独立 Go 子进程。大图已通过 Kubernetes 全工作区验证。[Go 预发布版](../proposals/go-analyzer/distribution.md)已在六种主机上验证安装。混合调度已通过独立测试程序验证，实际语言接入和新版本回滚安排见[开发计划](development-plan.md)。
+[四文件对照测试](../examples/cross-file.md)已经走通 CLI 与独立 Go 子进程。大图已通过 Kubernetes 全工作区验证。[Go 预发布版](../proposals/go-analyzer/distribution.md)已在六种主机上验证安装。[混合构图测试](../tests/test_typescript.py)使用真实 Go、TypeScript 和 JavaScript 源码。后续安排见[开发计划](development-plan.md)。

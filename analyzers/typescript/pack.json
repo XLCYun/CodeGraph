@@ -1,0 +1,38 @@
+{
+  "id": "typescript",
+  "version": "0.1.0-rc.1",
+  "languages": [
+    "typescript",
+    "javascript"
+  ],
+  "markers": [
+    "tsconfig.json",
+    "jsconfig.json"
+  ],
+  "buildSystems": {
+    "tsc": [
+      "tsconfig.json",
+      "jsconfig.json"
+    ]
+  },
+  "suffixes": [
+    ".ts",
+    ".tsx",
+    ".cts",
+    ".mts",
+    ".js",
+    ".jsx",
+    ".mjs",
+    ".cjs"
+  ],
+  "skipDirectories": [
+    "node_modules",
+    "vendor",
+    "dist",
+    "build",
+    "coverage"
+  ],
+  "skipPrefixes": [
+    "."
+  ]
+}

@@ -27,10 +27,11 @@ bin/codegraph build . --offline
 
 新增支持包时，提供符合协议的独立可执行文件，在可信发布流程中生成各平台的压缩包，将对应记录加入各平台的 `packs`，用该清单重新构建 CLI。无需在 CLI 内增加语言分支。清单是构建输入，目标仓库中的 `codegraph.json` 无权注册程序、指定下载地址或覆盖摘要。
 
-- 主机平台使用 `<os>_<arch>`。入口名为 `codegraph-<id>`，Windows 增加 `.exe`。归档中只放该文件。
+- 主机平台使用 `<os>_<arch>`。入口名为 `codegraph-<id>`，Windows 增加 `.exe`。可随包放置运行时、库文件、代码和许可。单程序包可省略 `resources`，多文件包在这个字典中逐项登记相对归档根目录的文件路径和 SHA-256。例见 [TypeScript 打包流程](typescript.md#构建与安装)。
+- 路径用 `/` 分隔，不能越界、与入口重名或互为文件和目录。每个支持包独占其顶层资源目录。归档只接受清单内的普通文件，禁止重复、缺失、额外文件及链接。目录项不会作为文件写入。归档和解压文件均无固定大小上限。
 - 下载使用本仓库 GitHub Releases 的 `analyzer-<id>-v<version>` 标签。文件名为 `codegraph-<id>_<version>_<os>_<arch>.tar.gz`，Windows 使用 `.zip`。
-- 首先校验与 CLI 同目录的程序，随后查找用户缓存中的 `codegraph/analyzers/<id>/<version>/<platform>/<binarySha256>/`。允许联网且两处均缺失时才下载。下载后分别校验归档和程序，校验通过后原子写入缓存。
-- 当前开发版使用 `0.1.0-rc.2` 标识本地候选制品。公开 RC1 只接受单项目请求，不支持规划与文件选择，不能与新 CLI 混用。
+- 首先校验与 CLI 同目录的程序和资源，随后查看用户缓存中的 `codegraph/analyzers/<id>/<version>/<platform>/<digest>/`。单程序包保留 `binarySha256`，多文件包使用 `archiveSha256`，这样仅修改脚本或库也会得到新的缓存目录。两处均缺失且允许联网时才下载。安装时先核对归档，再逐文件验证，最后原子重命名整个目录。复用时重新验证入口与资源。
+- 当前 Go 开发包使用 `0.1.0-rc.2`，TypeScript 开发包使用 `0.1.0-rc.1`。已公开的 Go RC1 只接受单项目请求，不支持规划与文件选择，不能与新 CLI 混用。
 
 ## 一次构图的过程
 

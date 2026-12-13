@@ -3,6 +3,7 @@ package pack
 import (
 	"errors"
 	"slices"
+	"strings"
 
 	"github.com/XLCYun/CodeGraph/schema"
 )
@@ -27,6 +28,7 @@ type Spec struct {
 	Suffixes        []string            `json:"suffixes"`
 	BinarySHA       string              `json:"binarySha256"`
 	ArchiveSHA      string              `json:"archiveSha256"`
+	Resources       map[string]string   `json:"resources,omitempty"`
 }
 
 func ParseRegistry(data []byte, target string) (Registry, error) {
@@ -38,11 +40,30 @@ func ParseRegistry(data []byte, target string) (Registry, error) {
 		return Registry{}, errors.New("registry platform mismatch")
 	}
 	ids, languages := map[string]bool{}, map[string]bool{}
+	owners := map[string]string{"codegraph": ".cli", "codegraph.exe": ".cli"}
 	for _, s := range reg.Packs {
 		if ids[s.ID] || s.StopAt != "" && !slices.Contains(s.Markers, s.StopAt) {
 			return Registry{}, errors.New("duplicate pack or unknown stop marker")
 		}
 		ids[s.ID] = true
+		if !s.validResources() {
+			return Registry{}, errors.New("invalid analyzer resource manifest")
+		}
+		// Adjacent installations share a bin directory. Pack-specific roots
+		// must not overlap any other executable or resource directory.
+		for _, entry := range []string{s.EntryFor("linux"), s.EntryFor("windows")} {
+			if owners[entry] != "" {
+				return Registry{}, errors.New("analyzer entry conflicts with resource")
+			}
+			owners[entry] = s.ID
+		}
+		for name := range s.Resources {
+			dir, _, _ := strings.Cut(strings.ToLower(name), "/")
+			if owner := owners[dir]; owner != "" && owner != s.ID {
+				return Registry{}, errors.New("analyzer resource ownership conflict")
+			}
+			owners[dir] = s.ID
+		}
 		for _, markers := range s.BuildSystems {
 			for _, marker := range markers {
 				if !slices.Contains(s.Markers, marker) {
