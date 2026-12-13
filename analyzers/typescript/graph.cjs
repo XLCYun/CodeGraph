@@ -212,8 +212,9 @@ function projectGraph(root, configs, files) {
     function namedType(type, base, ref) {
       // Type aliases such as Id<T> = T may already have been reduced to a
       // primitive. Preserve the arguments from the explicit type reference.
-      const args = ref?.typeArguments?.map(arg => checker.getTypeFromTypeNode(arg)) ??
-        type.aliasTypeArguments ?? (type.objectFlags & ts.ObjectFlags.Reference ? checker.getTypeArguments(type) : []);
+      const resolved = type.aliasTypeArguments ??
+        (type.objectFlags & ts.ObjectFlags.Reference ? checker.getTypeArguments(type) : []);
+      const args = resolved.length ? resolved : ref?.typeArguments?.map(arg => checker.getTypeFromTypeNode(arg)) ?? [];
       const ctor = objects[base].kind === 'class' && (type.objectFlags & ts.ObjectFlags.Anonymous);
       if (!ctor && !args.length) return base;
       const key = JSON.stringify([base, type.id, ...args.map(arg => arg.id)]);
@@ -382,7 +383,10 @@ function projectGraph(root, configs, files) {
             const at = base.expression.name ?? base.expression;
             used.add(at);
             const baseType = checker.getTypeAtLocation(base);
-            const to = typeTarget(base.expression) ?? object(typeDeclaration(baseType.getSymbol()));
+            // Class extends evaluates a value. Its type-space namesake can
+            // be an entirely different interface.
+            const to = semantic === 'code.extends' && ts.isClassLike(n.parent)
+              ? object(typeDeclaration(baseType.getSymbol())) : typeTarget(base.expression);
             const compatible = checker.isTypeAssignableTo(checker.getTypeAtLocation(n.parent), baseType);
             if (to && compatible && !errorsAt(base).length) {
               edge(object(n.parent), to, semantic, at);

@@ -206,7 +206,7 @@ class TypeScriptTest(unittest.TestCase):
 
     def test_type_instantiations_and_constructor_identity(self):
         self.write("tsconfig.json", '{"compilerOptions":{"strict":true}}')
-        self.write("main.ts", 'interface Box<T> { item:T }\nclass Disk {}\n'
+        self.write("main.ts", 'interface Box<T,U=string> { item:T; other:U }\nclass Disk {}\n'
                    'function f(n: Box<number>, s: Box<string>){ const copy = n; }\n'
                    'const Ctor = Disk, disk = new Disk();')
         self.build()
@@ -265,7 +265,7 @@ class TypeScriptTest(unittest.TestCase):
 
     def test_inherited_constructor_and_type_aliases(self):
         self.write("tsconfig.json", "{}")
-        self.write("lib.ts", 'class Base {constructor(x:number){}} const Parent=Base;\n'
+        self.write("lib.ts", 'class Base {constructor(x:number){}} const Parent=Base; interface Parent { p:string }\n'
                    'export class Child extends Parent {}')
         self.write("main.ts", 'import {Child} from "./lib"; new Child(1);\n'
                    'type Id<T> = T; function f(a:Id<number>, b:Id<string>){}')
