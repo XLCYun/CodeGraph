@@ -1,0 +1,34 @@
+// Loaded by the Tooling API only for an explicitly trusted build. No task
+// is requested. Source filters and compile paths come from JavaCompile.
+import groovy.json.JsonOutput
+
+gradle.projectsEvaluated {
+    if (gradle.parent != null) return
+    def result = []
+    gradle.rootProject.allprojects.each { p ->
+        def main = p.extensions.findByName('sourceSets')?.findByName('main')
+        if (main == null) return
+        def compile = p.tasks.findByName(main.compileJavaTaskName)
+        if (!(compile instanceof org.gradle.api.tasks.compile.JavaCompile)) return
+        def outputs = main.output.classesDirs.files.collect { it.absolutePath }
+        def jar = p.tasks.findByName(main.jarTaskName)
+        if (jar instanceof org.gradle.api.tasks.bundling.Jar) {
+            outputs.add(jar.archiveFile.get().asFile.absolutePath)
+        }
+        def incomplete = false
+        def classpath
+        try {
+            classpath = compile.classpath.files
+        } catch (org.gradle.api.artifacts.ResolveException missing) {
+            incomplete = true
+            classpath = p.configurations.getByName(main.compileClasspathConfigurationName)
+                .incoming.artifactView { lenient = true }.files.files
+        }
+        result.add([dir: p.projectDir.absolutePath,
+                    sources: compile.source.files.findAll { it.name.endsWith('.java') }.collect { it.absolutePath }.sort(),
+                    outputs: outputs, classpath: classpath.collect { it.absolutePath },
+                    release: (compile.options.release.orNull ?: compile.sourceCompatibility)?.toString(),
+                    incomplete: incomplete])
+    }
+    new File(gradle.startParameter.projectProperties['codegraph.model']).setText(JsonOutput.toJson(result), 'UTF-8')
+}

@@ -3,13 +3,14 @@
 ## 调用方只运行一个命令
 
 ```sh
-codegraph build <projectRoot> [--config <file>] [--file <path>]... [--offline] [--timeout <duration>]
+codegraph build <projectRoot> [--config <file>] [--file <path>]... [--offline] [--trust-workspace] [--timeout <duration>]
 ```
 
 选用 Go 编写统一 CLI。命令行能被终端、CI 和其他语言以相同方式调用，调用方只需读写 CLI 的标准流。无需启动常驻服务。后续 SDK 可以封装这条命令。主程序不链接各语言的解析器。
 
 - `projectRoot` 是必填目录，按调用方工作目录解析。`--config` 对应 `BuildRequest.configPath`，相对路径以项目根为准。省略时读取根目录的 `codegraph.json`，文件不存在则自动发现入口。
 - `--file` 对应本次请求的 `BuildRequest.files`，可重复指定。省略时展开所选项目的全部普通源码。
+- `--trust-workspace` 表示调用方已取得用户对本次工作区的信任确认。选择 Gradle 时必须传入。其他语言和 Maven 不需要此参数。
 - `--offline` 是调用方的安装策略，不写入项目配置。只使用本机已有的匹配支持包。默认按需下载的范围只有 CodeGraph 官方分析器。项目 SDK 和依赖仍由用户提供。
 - `--timeout` 限制每个分析器子进程的运行时间，默认 `15m`，也可写成 `--timeout=90s`。使用带单位的正时长。下载、主程序校验及向调用方写出结果的时间另计。调用方需要限制整条命令时，应同时设置作业时限。
 - 用重定向保存结果，例如 `codegraph build ./demo --config ci.json > graph.json`。调用方应先检查退出码，再解析对应的输出流。
@@ -17,8 +18,20 @@ codegraph build <projectRoot> [--config <file>] [--file <path>]... [--offline] [
 | 退出码 | stdout | stderr |
 | --- | --- | --- |
 | 0 | 恰好一份 [CodeGraph](../schema/codegraph.schema.json)，含 `issues` 也适用 | 空 |
-| 2 | 空 | 一份 [BuildError](../schema/build-error.schema.json)，请求、根目录或配置无效 |
+| 2 | 空 | 一份 [BuildError](../schema/build-error.schema.json)，请求、根目录或配置无效，或需要信任确认 |
 | 1 | 空 | 一份 `BuildError`，无法取得可信图或结果无效 |
+
+## 应用如何处理工作区信任
+
+应用首次调用时省略 `--trust-workspace`。如果退出码为 2 且 stderr 中的 `code` 为 `workspace_trust_required`，应用应向用户显示项目路径，说明 Gradle 可以执行工作区内的构建脚本。用户同意后，对同一工作区、同一份配置和文件列表补充 `--trust-workspace` 重试。用户拒绝时停止。CLI 自身不读终端输入、不记住选择。`--offline` 只约束语言包安装，无法隔离脚本。
+
+```sh
+codegraph build ./gradle-demo --offline
+# 仅在用户确认信任 ./gradle-demo 后重试
+codegraph build ./gradle-demo --offline --trust-workspace
+```
+
+这项授权不能写入 `codegraph.json`，也不能通过环境变量授予。缺少授权时，即使其他语言可以成功分析，也不返回部分图。详见 [Java 支持范围](java.md)。
 
 ## 按文件审查改动
 
@@ -39,7 +52,7 @@ bin/codegraph build ./demo --file run.go --file=save.go --offline > review-both.
 - 路径相对 `projectRoot`，可跨包、模块和工作区，重复路径自动去重。CLI 接受开头的 `./`，转成规范相对路径后发送给支持包。路径中的空段、`.`、`..` 或结尾的斜杠均无效。配置中的项目范围依然有效。CLI 只启动包含所选文件的项目入口。Go 工具链只以对应包为加载入口，仍读取同包文件及依赖，以便确定类型、接收者和调用目标。
 - 只从选中文件提取带源码位置的关系和诊断。对直接涉及的其他项目内声明及其必要的父对象，保留名称位置和 `parentId`，用 `extensions["code.declaration_only"] = true` 标识。它们没有展开的函数体和局部变量。类型检查仍可提供选中代码能证明的结构关系，缺失的必要上下文仍可产生项目级问题。
 - 文件选择适合检查改动代码使用了什么。它不搜索其他文件里的调用方。审查公共接口变更时，需用全量图反查调用方。调用方自行提供当前快照里的文件列表，CLI 不读取 Git diff。
-- 传入所选项目的普通源码文件。绝对路径、`..`、越界链接、目录和被构建条件排除的文件会导致 `invalid_request`，退出码为 2。Go 当前排除测试文件和 vendor，TypeScript 与 JavaScript 遵循编译器项目范围。CI 从变更清单取值时要过滤已删除文件和不符合构建条件的文件。清单为空时跳过任务，省略所有 `--file` 会触发全量分析。
+- 传入所选项目的普通源码文件。绝对路径、`..`、越界链接、目录和被构建条件排除的文件会导致 `invalid_request`，退出码为 2。Go 当前排除测试文件和 vendor，TypeScript 与 JavaScript 遵循编译器项目范围，Java 当前处理主源码。CI 从变更清单取值时要过滤已删除文件和不符合构建条件的文件。清单为空时跳过任务，省略所有 `--file` 会触发全量分析。
 
 ## TypeScript 和 JavaScript 输入
 

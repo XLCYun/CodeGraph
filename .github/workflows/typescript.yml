@@ -11,6 +11,7 @@ on:
       - 'tests/test_typescript.py'
       - 'tools/build/**'
       - 'tools/build_typescript.py'
+      - 'tools/pack_support.py'
       - 'tools/verify_grafana.py'
       - 'tools/verify_release.py'
   push:
@@ -24,6 +25,7 @@ on:
       - 'tests/test_typescript.py'
       - 'tools/build/**'
       - 'tools/build_typescript.py'
+      - 'tools/pack_support.py'
       - 'tools/verify_grafana.py'
       - 'tools/verify_release.py'
   workflow_dispatch:

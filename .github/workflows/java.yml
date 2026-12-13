@@ -1,0 +1,105 @@
+name: Java regression
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/java.yml'
+      - 'analyzers/java/**'
+      - 'cmd/codegraph/**'
+      - 'internal/**'
+      - 'schema/**'
+      - 'tests/test_java.py'
+      - 'tools/build/**'
+      - 'tools/build_java.py'
+      - 'tools/pack_support.py'
+      - 'tools/verify_mybatis.py'
+      - 'tools/verify_release.py'
+  push:
+    branches: ['codex/**', main]
+    paths:
+      - '.github/workflows/java.yml'
+      - 'analyzers/java/**'
+      - 'cmd/codegraph/**'
+      - 'internal/**'
+      - 'schema/**'
+      - 'tests/test_java.py'
+      - 'tools/build/**'
+      - 'tools/build_java.py'
+      - 'tools/pack_support.py'
+      - 'tools/verify_mybatis.py'
+      - 'tools/verify_release.py'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    name: Java pack on ${{ matrix.host }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, host: linux_amd64 }
+          - { runner: ubuntu-24.04-arm, host: linux_arm64 }
+          - { runner: macos-15-intel, host: darwin_amd64 }
+          - { runner: macos-15, host: darwin_arm64 }
+          - { runner: windows-2025, host: windows_amd64 }
+          - { runner: windows-11-arm, host: windows_arm64 }
+    env:
+      GOWORK: 'off'
+      GOTOOLCHAIN: local
+      PYTHONUTF8: '1'
+      CODEGRAPH_JAVA_BIN: bin
+      GRADLE_USER_HOME: ${{ github.workspace }}/.gradle-ci
+      CODEGRAPH_PACK_REGISTRY: ${{ github.workspace }}/dist/java/registry_${{ matrix.host }}.json
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: '1.23.8'
+          cache-dependency-path: |
+            go.sum
+            analyzers/go/go.sum
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.13'
+      - name: Package Go and Java, then verify the host installation
+        run: |
+          python tools/build_java.py --with-go
+          go test -count=1 -v ./internal/pack -run '^TestDistribution$'
+      - name: Prepare the test Gradle distribution
+        shell: bash
+        run: |
+          curl -fsSL --retry 3 -o gradle.zip https://services.gradle.org/distributions/gradle-8.14.3-bin.zip
+          python - <<'PY'
+          import hashlib, os, pathlib, zipfile
+          with open("gradle.zip", "rb") as f:
+              if hashlib.file_digest(f, "sha256").hexdigest() != "bd71102213493060956ec229d946beee57158dbd89d0e62b91bca0fa2c5f3531":
+                  raise ValueError("Gradle digest mismatch")
+          with zipfile.ZipFile("gradle.zip") as dist:
+              dist.extractall(os.environ["RUNNER_TEMP"])
+          with open(os.environ["GITHUB_ENV"], "a") as env:
+              print("GRADLE_HOME=" + str(pathlib.Path(os.environ["RUNNER_TEMP"]) / "gradle-8.14.3"), file=env)
+          PY
+      - name: Check trust, Maven, Gradle and Java bindings
+        run: |
+          python -m pip install 'jsonschema==4.26.0'
+          python -m unittest discover -s tests -p test_java.py -v
+      - name: Verify MyBatis 3.5.19 without building it
+        if: matrix.host == 'linux_amd64'
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/mybatis.tgz" \
+            https://codeload.github.com/mybatis/mybatis-3/tar.gz/refs/tags/mybatis-3.5.19
+          echo "e6c0f1398da817281a3f43ee8e5b3908db6fddf0ac59e78811abaa35070285ce  $RUNNER_TEMP/mybatis.tgz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/mybatis"
+          tar -xzf "$RUNNER_TEMP/mybatis.tgz" --strip-components=1 -C "$RUNNER_TEMP/mybatis"
+          python tools/verify_mybatis.py "$RUNNER_TEMP/mybatis" --full

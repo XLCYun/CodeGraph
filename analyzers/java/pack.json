@@ -1,0 +1,14 @@
+{
+  "id": "java",
+  "version": "0.1.0-rc.1",
+  "languages": ["java"],
+  "markers": ["pom.xml", "settings.gradle", "settings.gradle.kts", "build.gradle", "build.gradle.kts"],
+  "buildSystems": {
+    "maven": ["pom.xml"],
+    "gradle": ["settings.gradle", "settings.gradle.kts", "build.gradle", "build.gradle.kts"]
+  },
+  "trustRequiredFor": ["settings.gradle", "settings.gradle.kts", "build.gradle", "build.gradle.kts"],
+  "suffixes": [".java"],
+  "skipDirectories": ["build", "target", "out", "vendor", "node_modules"],
+  "skipPrefixes": ["."]
+}

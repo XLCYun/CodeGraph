@@ -1,0 +1,58 @@
+package codegraph;
+
+import com.google.gson.Gson;
+import java.io.IOException;
+import java.nio.file.*;
+import java.util.*;
+import org.gradle.tooling.GradleConnector;
+import org.gradle.tooling.model.GradleProject;
+
+/** Read the configured main Java compilation of each Gradle project. */
+final class Gradle {
+    private record Model(String dir, List<String> sources, List<String> outputs,
+                         List<String> classpath, String release, boolean incomplete) {}
+
+    static List<SourceSet> load(Path root, Path dir, Main.Project project, Path lib) throws IOException {
+        Path home = project.setting("gradleHome", dir, System.getenv("GRADLE_HOME"));
+        Main.require(home != null && Files.isDirectory(home.resolve("lib")), "analysis_failed");
+        Path output = Files.createTempFile("codegraph-gradle-", ".json");
+        var connector = GradleConnector.newConnector().forProjectDirectory(dir.toFile())
+            .useInstallation(home.toFile());
+        try (var connection = connector.connect()) {
+            connection.model(GradleProject.class).withArguments("--offline", "--no-configuration-cache",
+                    "-Porg.gradle.java.installations.auto-download=false", "-Pcodegraph.model=" + output,
+                    "--init-script", lib.resolve("model.gradle").toString()).get();
+            Model[] models = new Gson().fromJson(Files.readString(output), Model[].class);
+            Main.require(models != null && models.length > 0, "analysis_failed");
+            return sourceSets(root, models);
+        } finally {
+            connector.disconnect();
+            Files.deleteIfExists(output);
+        }
+    }
+
+    private static List<SourceSet> sourceSets(Path root, Model[] models) throws IOException {
+        var units = new ArrayList<SourceSet>();
+        var producers = new HashMap<Path, SourceSet>();
+        for (Model model : models) {
+            SourceSet unit = new SourceSet(Main.within(root, Path.of(model.dir)));
+            unit.incomplete = model.incomplete;
+            unit.release = model.release;
+            for (String source : model.sources)
+                unit.files.add(Main.relative(root, Main.within(root, Path.of(source))));
+            for (String output : model.outputs) producers.put(Path.of(output).normalize(), unit);
+            units.add(unit);
+        }
+        for (int i = 0; i < models.length; i++) {
+            SourceSet unit = units.get(i);
+            for (String item : models[i].classpath) {
+                Path path = Path.of(item).normalize();
+                SourceSet dependency = producers.get(path);
+                if (dependency != null) unit.dependencies.add(dependency);
+                else if (Files.exists(path)) unit.classpath.add(path);
+                else unit.incomplete = true;
+            }
+        }
+        return units;
+    }
+}
