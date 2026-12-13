@@ -1,0 +1,4 @@
+{
+  "projectRoot": "/work/demo",
+  "files": ["run.go", "disk.go"]
+}

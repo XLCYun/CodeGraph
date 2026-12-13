@@ -1,0 +1,144 @@
+"""Inspect all local archives, or test the public CLI from pinned checksums."""
+import argparse
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import struct
+import subprocess
+import tarfile
+import tempfile
+import urllib.request
+import zipfile
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def binary(asset, data):
+    name, entry = asset["name"], asset["entrypoint"]
+    require(sha(data) == asset["sha256"] and len(data) == asset["size"], name)
+    if name.endswith(".zip"):
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
+            require(z.namelist() == [entry], name)
+            exe = z.read(entry)
+    else:
+        with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as z:
+            item, = z.getmembers()
+            require(item.name == entry and item.isfile() and item.mode & 0o111, name)
+            exe = z.extractfile(item).read()
+    require(sha(exe) == asset["binarySha256"], entry)
+    arm = asset["arch"] == "arm64"
+    if asset["os"] == "darwin":
+        header = struct.unpack_from("<II", exe)
+        require(header == (0xFEEDFACF, 0x0100000C if arm else 0x01000007), name)
+    elif asset["os"] == "linux":
+        require(exe[:6] == b"\x7fELF\x02\x01" and
+                struct.unpack_from("<H", exe, 18)[0] == (183 if arm else 62), name)
+    else:
+        offset, = struct.unpack_from("<I", exe, 60)
+        require(exe[offset:offset+4] == b"PE\0\0" and
+                struct.unpack_from("<H", exe, offset + 4)[0] == (0xAA64 if arm else 0x8664), name)
+    return exe
+
+
+def exercise(cli, analyzer, version, platform, root):
+    project = root / "project"
+    project.mkdir()
+    (project / "go.mod").write_text("module example.org/verify\n\ngo 1.18\n")
+    (project / "run.go").write_text("package demo\nfunc Run() { Save() }\n")
+    (project / "save.go").write_text("package demo\nfunc Save() {}\n")
+    cache = root / "cache"
+    cache.mkdir()
+    env = dict(os.environ, HOME=str(cache), LOCALAPPDATA=str(cache),
+               XDG_CACHE_HOME=str(cache), GOTOOLCHAIN="local", GOPROXY="off", GOENV="off")
+    for key in ("GH_TOKEN", "GITHUB_TOKEN"):
+        env.pop(key, None)
+
+    def run(*flags, missing=False):
+        p = subprocess.run([cli, "build", project, *flags], env=env, capture_output=True, timeout=150)
+        if missing:
+            require(p.returncode == 1 and not p.stdout and
+                    json.loads(p.stderr)["code"] == "analysis_failed", "expected missing pack")
+            return
+        require(p.returncode == 0 and not p.stderr, p.stderr.decode(errors="replace"))
+        graph = json.loads(p.stdout)
+        call, = [edge for edge in graph["relations"] if edge["kind"] == "call"]
+        target = graph["objects"][call["targetId"]]
+        require(not graph["issues"] and target["name"] == "Save" and
+                target["declarations"][0]["file"] == "save.go", "unexpected binding")
+
+    run("--offline", missing=True)
+    run()
+    installed, = cache.rglob(analyzer["entrypoint"])
+    suffix = Path("codegraph/analyzers/go") / version / platform / analyzer["binarySha256"] / analyzer["entrypoint"]
+    require(installed.parts[-len(suffix.parts):] == suffix.parts and
+            sha(installed.read_bytes()) == analyzer["binarySha256"], "unexpected cached analyzer")
+    env["HTTPS_PROXY"] = "http://127.0.0.1:1"
+    env["NO_PROXY"] = ""
+    run("--offline")
+    installed.write_bytes(b"invalid")
+    run("--offline", missing=True)
+    print(platform, "cold offline miss, public download, verified cache, offline reuse, tamper rejection OK")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("checksums", type=Path, help="<analyzer-go-v...>/SHA256SUMS")
+    parser.add_argument("--public", metavar="OS_ARCH", help="run a real download on this host")
+    args = parser.parse_args()
+    directory = args.checksums.parent
+    tag = directory.name
+    sums = {name: digest for digest, name in
+            (line.split() for line in args.checksums.read_text().splitlines())}
+
+    def fetch(name):
+        require(name in sums and Path(name).name == name, "missing trusted digest")
+        if args.public:
+            url = f"https://github.com/XLCYun/CodeGraph/releases/download/{tag}/{name}"
+            with urllib.request.urlopen(url, timeout=90) as response:
+                data = response.read(64 << 20)
+        else:
+            data = (directory / name).read_bytes()
+        require(sha(data) == sums[name], f"checksum mismatch for {name}")
+        return data
+
+    manifest = json.loads(fetch("manifest.json"))
+    version = manifest["version"]
+    require(tag == f"analyzer-go-v{version}" and manifest["id"] == "go" and
+            manifest["protocolMajor"] == 1, "unexpected release identity")
+    assets = manifest["assets"]
+    matrix = {(a["os"] + "_" + a["arch"], a["role"]): a for a in assets}
+    platforms = [o + "_" + a for o in ("darwin", "linux", "windows") for a in ("amd64", "arm64")]
+    require(len(assets) == 12 and set(matrix) == {(p, r) for p in platforms for r in ("cli", "analyzer")},
+            "expected six complete pairs")
+    if not args.public:
+        for asset in assets:
+            binary(asset, fetch(asset["name"]))
+        for name in sums:
+            if name not in {a["name"] for a in assets}:
+                fetch(name)
+        print(tag, "12 archives, entry names, executable formats, sizes and SHA-256 OK")
+        return
+
+    host = "_".join(subprocess.check_output(["go", "env", "GOHOSTOS", "GOHOSTARCH"],
+                                            text=True).splitlines())
+    require(host == args.public, f"expected {args.public}, got {host}")
+    asset = matrix[host, "cli"]
+    with tempfile.TemporaryDirectory() as work:
+        root = Path(work)
+        cli = root / ("codegraph.exe" if os.name == "nt" else "codegraph")
+        cli.write_bytes(binary(asset, fetch(asset["name"])))
+        cli.chmod(0o700)
+        exercise(cli, matrix[host, "analyzer"], version, host, root)
+
+
+if __name__ == "__main__":
+    main()

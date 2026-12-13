@@ -43,6 +43,7 @@ class ContractTest(unittest.TestCase):
         for title, name in cases.items():
             self.validators[title].validate(read(f"examples/{name}.json"))
         self.validators["BuildRequest"].validate({"projectRoot": ".", "configPath": "ci.json"})
+        self.validators["BuildRequest"].validate(read("examples/build-request-files.json"))
         self.validators["Configuration"].validate({})
         self.validators["Configuration"].validate({"projects": [{"root": "."}]})
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
@@ -52,6 +53,10 @@ class ContractTest(unittest.TestCase):
         self.assertFalse(self.validators["CodeGraph"].is_valid(read("examples/build-error.json")))
 
     def test_request_and_configuration_errors(self):
+        for files in (None, [], "run.go", [None], [""], ["../run.go"], ["/app/run.go"],
+                      ["run.go", "app/../save.go"], ["C:/app/run.go"], ["app\\run.go"]):
+            with self.subTest(files=files):
+                self.assertFalse(self.validators["BuildRequest"].is_valid({"projectRoot": ".", "files": files}))
         for request in ({}, {"projectRoot": "  "}, {"projectRoot": ".", "configPath": None}):
             self.assertFalse(self.validators["BuildRequest"].is_valid(request))
         for config in (

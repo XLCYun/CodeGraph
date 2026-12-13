@@ -12,6 +12,16 @@
     "configPath": {
       "$ref": "#/$defs/path",
       "description": "显式配置文件。相对路径以 projectRoot 为准，省略时尝试读取根目录的 codegraph.json。"
+    },
+    "files": {
+      "description": "只展开指定的源文件，保留直接引用的声明及其归属。路径相对 projectRoot，省略时分析选定项目的全部源码。",
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string",
+        "pattern": "^[^/\\\\]+(/[^/\\\\]+)*$",
+        "not": { "pattern": "^[A-Za-z]:|(^|/)\\.{1,2}(/|$)|\\u0000|^\\s*$" }
+      }
     }
   },
   "$defs": {

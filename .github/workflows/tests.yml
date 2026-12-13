@@ -1,0 +1,41 @@
+name: CodeGraph tests
+
+on:
+  pull_request:
+  push:
+    branches: [codex/golang, codex/rebuild, main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    name: Go, CLI and JSON contracts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      GOWORK: 'off'
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: '1.23.8'
+          cache-dependency-path: go.sum
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.13'
+      - name: Check Go modules and code
+        run: |
+          go mod download
+          go mod verify
+          go mod tidy -diff
+          go vet ./...
+          go test -count=1 ./...
+      - name: Exercise the CLI and validate the JSON contracts
+        run: |
+          python -m pip install 'jsonschema==4.26.0'
+          python -m unittest discover -s tests -v

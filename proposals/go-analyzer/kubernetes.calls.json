@@ -1,0 +1,81 @@
+{
+  "repository": "kubernetes/kubernetes",
+  "commit": "70d3cc986aa8221cd1dfb1121852688902d3bf53",
+  "calls": [
+    {
+      "name": "NewTypedItemExponentialFailureRateLimiter",
+      "site": {"file": "staging/src/k8s.io/sample-controller/controller.go", "start": [110, 12], "end": [110, 53]},
+      "declaration": {"file": "staging/src/k8s.io/client-go/util/workqueue/default_rate_limiters.go", "start": [98, 5], "end": [98, 46]}
+    },
+    {
+      "name": "NewTypedRateLimitingQueue",
+      "site": {"file": "staging/src/k8s.io/sample-controller/controller.go", "start": [121, 31], "end": [121, 56]},
+      "declaration": {"file": "staging/src/k8s.io/client-go/util/workqueue/rate_limiting_queue.go", "start": [76, 5], "end": [76, 30]}
+    },
+    {
+      "name": "Get",
+      "site": {"file": "staging/src/k8s.io/sample-controller/controller.go", "start": [200, 33], "end": [200, 36]},
+      "declaration": {"file": "staging/src/k8s.io/client-go/util/workqueue/queue.go", "start": [31, 1], "end": [31, 4]}
+    },
+    {
+      "name": "Foos",
+      "site": {"file": "staging/src/k8s.io/sample-controller/controller.go", "start": [244, 26], "end": [244, 30]},
+      "declaration": {"file": "staging/src/k8s.io/sample-controller/pkg/generated/listers/samplecontroller/v1alpha1/foo.go", "start": [34, 1], "end": [34, 5]}
+    },
+    {
+      "name": "Get",
+      "site": {"file": "staging/src/k8s.io/sample-controller/controller.go", "start": [244, 52], "end": [244, 55]},
+      "declaration": {"file": "staging/src/k8s.io/sample-controller/pkg/generated/listers/samplecontroller/v1alpha1/foo.go", "start": [61, 1], "end": [61, 4]}
+    },
+    {
+      "name": "Deployments",
+      "site": {"file": "staging/src/k8s.io/sample-controller/controller.go", "start": [266, 40], "end": [266, 51]},
+      "declaration": {"file": "staging/src/k8s.io/client-go/listers/apps/v1/deployment.go", "start": [34, 1], "end": [34, 12]}
+    },
+    {
+      "name": "Get",
+      "site": {"file": "staging/src/k8s.io/sample-controller/controller.go", "start": [266, 67], "end": [266, 70]},
+      "declaration": {"file": "staging/src/k8s.io/client-go/listers/apps/v1/deployment.go", "start": [61, 1], "end": [61, 4]}
+    },
+    {
+      "name": "AppsV1",
+      "site": {"file": "staging/src/k8s.io/sample-controller/controller.go", "start": [269, 36], "end": [269, 42]},
+      "declaration": {"file": "staging/src/k8s.io/client-go/kubernetes/clientset.go", "start": [89, 1], "end": [89, 7]}
+    },
+    {
+      "name": "Deployments",
+      "site": {"file": "staging/src/k8s.io/sample-controller/controller.go", "start": [269, 45], "end": [269, 56]},
+      "declaration": {"file": "staging/src/k8s.io/client-go/kubernetes/typed/apps/v1/deployment.go", "start": [39, 1], "end": [39, 12]}
+    },
+    {
+      "name": "Create",
+      "site": {"file": "staging/src/k8s.io/sample-controller/controller.go", "start": [269, 72], "end": [269, 78]},
+      "declaration": {"file": "staging/src/k8s.io/client-go/kubernetes/typed/apps/v1/deployment.go", "start": [44, 1], "end": [44, 7]}
+    },
+    {
+      "name": "newDeployment",
+      "site": {"file": "staging/src/k8s.io/sample-controller/controller.go", "start": [269, 84], "end": [269, 97]},
+      "declaration": {"file": "staging/src/k8s.io/sample-controller/controller.go", "start": [387, 5], "end": [387, 18]}
+    },
+    {
+      "name": "DeepCopy",
+      "site": {"file": "staging/src/k8s.io/sample-controller/controller.go", "start": [317, 16], "end": [317, 24]},
+      "declaration": {"file": "staging/src/k8s.io/sample-controller/pkg/apis/samplecontroller/v1alpha1/zz_generated.deepcopy.go", "start": [38, 15], "end": [38, 23]}
+    },
+    {
+      "name": "SamplecontrollerV1alpha1",
+      "site": {"file": "staging/src/k8s.io/sample-controller/controller.go", "start": [323, 29], "end": [323, 53]},
+      "declaration": {"file": "staging/src/k8s.io/sample-controller/pkg/generated/clientset/versioned/clientset.go", "start": [32, 1], "end": [32, 25]}
+    },
+    {
+      "name": "Foos",
+      "site": {"file": "staging/src/k8s.io/sample-controller/controller.go", "start": [323, 56], "end": [323, 60]},
+      "declaration": {"file": "staging/src/k8s.io/sample-controller/pkg/generated/clientset/versioned/typed/samplecontroller/v1alpha1/foo.go", "start": [34, 1], "end": [34, 5]}
+    },
+    {
+      "name": "UpdateStatus",
+      "site": {"file": "staging/src/k8s.io/sample-controller/controller.go", "start": [323, 76], "end": [323, 88]},
+      "declaration": {"file": "staging/src/k8s.io/sample-controller/pkg/generated/clientset/versioned/typed/samplecontroller/v1alpha1/foo.go", "start": [42, 1], "end": [42, 13]}
+    }
+  ]
+}

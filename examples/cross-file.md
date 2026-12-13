@@ -1,6 +1,18 @@
 # 从参数找到类型、实现和调用点
 
-[样例图](graph.json)对应同一个 Go 包的四个文件。最后一个调用故意拼错，用来验证单处错误不会影响已确认的关系。行首缩进均为一个制表符。
+[样例图](graph.json)对应同一个 Go 包的四个源文件。最后一个调用故意拼错，用来验证单处错误不会影响已确认的关系。行首缩进均为一个制表符。
+
+## 构建输入
+
+将以下五个文件放在同一个临时目录，调用方以该目录为工作目录。构建请求为 `{"projectRoot":"."}`，不提供 `codegraph.json`。示例模块无第三方依赖。
+
+`go.mod`
+
+```go.mod
+module example.org/codegraph/crossfile
+
+go 1.23.0
+```
 
 `store.go`
 
@@ -49,6 +61,38 @@ func Start() {
 	d.Missing()
 }
 ```
+
+## 运行对照测试
+
+在 CodeGraph 仓库根目录执行。测试直接从本页提取源码，分别写入两个临时目录，启动真实 CLI 和 Go 分析器。原样例通过显式配置选择子目录，修正版使用自动发现。两者都按声明位置匹配对象，再逐条核对关系和问题。
+
+```sh
+uv run --with jsonschema python tests/test_cli.py -v \
+  CLITest.test_partial_result_in_configured_subdirectory CLITest.test_four_files
+```
+
+## 两次独立构建的预期结果
+
+准备两份输入，一份保留原样例，另一份只把 `d.Missing()` 换成 `d.Save()`。每次构建期间源码保持不变。
+
+| 输入 | 对象 | 引用 | 结构关系 | 调用 | 问题 |
+| --- | ---: | ---: | ---: | ---: | --- |
+| 原样例 | 12 | 11 | 6 | 5 | `Missing` 处 1 条 `unresolved` |
+| 修正最后一行调用 | 12 | 11 | 6 | 6 | 无 |
+
+原样例应得到 [graph.json](graph.json) 中的 22 条关系。修正后，`Start` 仍然读取同一个局部变量 `d`，原问题消失，新增一条调用，合计 23 条关系。下面沿用样例图中的 ID 表示这条新增关系。
+
+```json
+{
+  "sourceId": "start",
+  "kind": "call",
+  "targetId": "diskSave",
+  "receiverId": "d",
+  "site": { "file": "run.go", "start": [13, 3], "end": [13, 7] }
+}
+```
+
+前一次调用中的 `Save` 位于 `[10, 3]`，也要保留。对齐两次构建的对象身份后，其余关系应完全相同。这个对照可以发现按调用方与目标去重、忽略接收者、为未知方法补边等错误。比较方法见[开发计划](../docs/development-plan.md)。
 
 ## 从 `s.Save()` 往回找
 
