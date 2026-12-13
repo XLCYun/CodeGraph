@@ -215,6 +215,13 @@ function projectGraph(root, configs, files) {
       const resolved = type.aliasTypeArguments ??
         (type.objectFlags & ts.ObjectFlags.Reference ? checker.getTypeArguments(type) : []);
       const args = resolved.length ? resolved : ref?.typeArguments?.map(arg => checker.getTypeFromTypeNode(arg)) ?? [];
+      if (!resolved.length && ref && objects[base].kind === 'type_alias') {
+        const parameters = typeDeclaration(symbol(ref.typeName)).typeParameters ?? [];
+        for (const param of parameters.slice(args.length)) {
+          if (!param.default) break;
+          args.push(checker.getTypeFromTypeNode(param.default));
+        }
+      }
       const ctor = objects[base].kind === 'class' && (type.objectFlags & ts.ObjectFlags.Anonymous);
       if (!ctor && !args.length) return base;
       const key = JSON.stringify([base, type.id, ...args.map(arg => arg.id)]);
