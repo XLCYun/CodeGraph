@@ -15,13 +15,19 @@ from verify_release import digest_file, verify_bundle
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "analyzers/java"
 MAVEN = "https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/3.9.11/apache-maven-3.9.11-bin.tar.gz"
+MAVEN_ARCHIVE = "https://archive.apache.org/dist/maven/maven-3/3.9.11/binaries/apache-maven-3.9.11-bin.tar.gz"
+MAVEN_SHA = "4b7195b6a4f5c81af4c0212677a32ee8143643401bc6e1e8412e6b06ea82beac"
 TOOLING = "https://repo.gradle.org/gradle/libs-releases/org/gradle/gradle-tooling-api/8.14.3/gradle-tooling-api-8.14.3.jar"
 LIBRARIES = ("maven-model", "maven-model-builder", "maven-artifact", "maven-builder-support",
              "plexus-utils", "plexus-interpolation", "javax.inject", "gson", "slf4j-api")
 
 
 def compile_analyzer(cache, lib):
-    maven = fetch(cache, MAVEN, "4b7195b6a4f5c81af4c0212677a32ee8143643401bc6e1e8412e6b06ea82beac")
+    try:
+        maven = fetch(cache, MAVEN, MAVEN_SHA)
+    except subprocess.CalledProcessError:
+        # Shared runner IPs can be rate limited. Never retry a digest mismatch.
+        maven = fetch(cache, MAVEN_ARCHIVE, MAVEN_SHA)
     tooling = fetch(cache, TOOLING, "bc17bb555cfcc6ce639f71ac6d4eb8d6e8de5eb6b0abb1fec7608d984586b1be")
     shutil.copyfile(tooling, lib / tooling.name)
     with tarfile.open(maven) as dist:

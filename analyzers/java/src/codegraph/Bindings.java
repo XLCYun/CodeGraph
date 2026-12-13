@@ -33,13 +33,21 @@ final class Bindings extends TreePathScanner<Void,String> {
     }
 
     private static boolean missingType(TypeMirror type) {
-        if (type == null) return false;
+        return missingType(type, Collections.newSetFromMap(new IdentityHashMap<>()));
+    }
+
+    private static boolean missingType(TypeMirror type, Set<TypeMirror> seen) {
+        if (type == null || !seen.add(type)) return false;
         return switch (type.getKind()) {
             case ERROR -> true;
-            case ARRAY -> missingType(((ArrayType)type).getComponentType());
-            case DECLARED -> ((DeclaredType)type).getTypeArguments().stream().anyMatch(Bindings::missingType);
-            case WILDCARD -> missingType(((WildcardType)type).getExtendsBound()) ||
-                             missingType(((WildcardType)type).getSuperBound());
+            case ARRAY -> missingType(((ArrayType)type).getComponentType(), seen);
+            case DECLARED -> missingType(((DeclaredType)type).getEnclosingType(), seen) ||
+                ((DeclaredType)type).getTypeArguments().stream().anyMatch(t -> missingType(t, seen));
+            case WILDCARD -> missingType(((WildcardType)type).getExtendsBound(), seen) ||
+                             missingType(((WildcardType)type).getSuperBound(), seen);
+            case TYPEVAR -> missingType(((TypeVariable)type).getUpperBound(), seen) ||
+                            missingType(((TypeVariable)type).getLowerBound(), seen);
+            case INTERSECTION -> ((IntersectionType)type).getBounds().stream().anyMatch(t -> missingType(t, seen));
             default -> false;
         };
     }
@@ -58,11 +66,34 @@ final class Bindings extends TreePathScanner<Void,String> {
         for (var arg : args) {
             TypeMirror type = ctx.trees.getTypeMirror(new TreePath(getCurrentPath(), arg));
             if (type == null || missingType(type)) return "unresolved";
-            // Diagnostics inside a typed lambda belong to that execution
-            // region. Its enclosing call may have an unambiguous target.
-            if (!(arg instanceof LambdaExpressionTree) && error(arg) != null) return "unresolved";
+            if (error(arg) != null && !independentLambda(target, arg, args.size())) return "unresolved";
         }
         return null;
+    }
+
+    // A broken lambda body can change overload selection. A cast fixes the
+    // functional type independently, as does a unique callable of that arity.
+    private boolean independentLambda(Element target, ExpressionTree arg, int arity) {
+        if (!(target instanceof ExecutableElement method) ||
+                !(method.getEnclosingElement() instanceof TypeElement owner)) return false;
+        boolean cast = false;
+        while (true) {
+            if (arg instanceof ParenthesizedTree p) arg = p.getExpression();
+            else if (arg instanceof TypeCastTree c) {
+                if (error(c.getType()) != null) return false;
+                cast = true;
+                arg = c.getExpression();
+            } else break;
+        }
+        if (!(arg instanceof LambdaExpressionTree lambda) || error(lambda.getBody()) == null) return false;
+        if (cast) return true;
+        for (var member : ctx.elements.getAllMembers(owner)) {
+            if (member == method || !(member instanceof ExecutableElement other) ||
+                !method.getSimpleName().equals(other.getSimpleName())) continue;
+            int count = other.getParameters().size();
+            if (count == arity || (other.isVarArgs() && arity >= count - 1)) return false;
+        }
+        return true;
     }
 
     private void call(String owner, Tree tree, Tree nameTree, String name, String receiver,

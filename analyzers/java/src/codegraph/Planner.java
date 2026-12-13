@@ -16,7 +16,7 @@ final class Planner {
         final Set<Path> members = new HashSet<>();
         final Set<String> sources = new HashSet<>();
         final List<String> selection = new ArrayList<>();
-        boolean modelKnown, unavailable;
+        boolean modelKnown, unavailable, memberUnavailable;
         Path environment;
 
         Candidate(int index, Main.Project project, Path dir) {
@@ -66,7 +66,7 @@ final class Planner {
             if (unavailable) {
                 // An explicit but broken member environment must not silently
                 // fall back to the parent's settings or poison other builds.
-                other.unavailable = true;
+                other.memberUnavailable = true;
             } else if (!other.unavailable && (same || (project.environment() != null && !project.environment().isEmpty()))) {
                 Main.require(Objects.equals(environment, other.environment), "invalid_configuration");
             }
@@ -77,7 +77,7 @@ final class Planner {
             Map<String,Object> job = new LinkedHashMap<>();
             job.put("projectIndex", index);
             if (!selection.isEmpty()) job.put("files", selection);
-            if (unavailable) job.put("environmentUnavailable", true);
+            if (unavailable || memberUnavailable) job.put("environmentUnavailable", true);
             return job;
         }
     }

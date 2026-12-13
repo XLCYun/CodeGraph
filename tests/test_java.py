@@ -408,13 +408,27 @@ dependencies { implementation 'not.cached:unused:1' }
         self.pom()
         self.write("src/main/java/A.java", """class A {
     void schedule(Runnable r) {}
-    void run() { schedule(() -> missing()); }
+    void run() { schedule(() -> missing()); schedule((Runnable) () -> missing()); }
+}""")
+        graph = self.invoke()
+        calls = [graph["objects"][r["targetId"]]["name"] for r in graph["relations"] if r["kind"] == "call"]
+        self.assertEqual(calls, ["schedule", "schedule"])
+        self.assertEqual([graph["objects"][i["sourceId"]]["kind"] for i in graph["issues"]
+                          if i.get("kind") == "call"], ["lambda", "lambda"])
+
+    def test_erroneous_lambda_cannot_decide_an_overload(self):
+        self.pom()
+        self.write("src/main/java/A.java", """class A {
+    void schedule(Runnable r) {}
+    void schedule(java.util.function.Supplier<String> s) {}
+    void run() { schedule(() -> missing()); schedule((Runnable) () -> missing()); }
 }""")
         graph = self.invoke()
         call, = [r for r in graph["relations"] if r["kind"] == "call"]
-        self.assertEqual(graph["objects"][call["targetId"]]["name"], "schedule")
-        missing, = [i for i in graph["issues"] if i.get("kind") == "call"]
-        self.assertEqual(graph["objects"][missing["sourceId"]]["kind"], "lambda")
+        self.assertEqual(graph["objects"][call["targetId"]]["signature"], "schedule(java.lang.Runnable)")
+        self.assertEqual(call["site"]["start"], [3, 44])
+        self.assertTrue(any(i.get("kind") == "call" and i["site"]["start"] == [3, 17]
+                            for i in graph["issues"]))
 
     def test_invalid_child_environment_is_isolated_from_unrelated_build(self):
         self.pom("parent", "reactor/", "<packaging>pom</packaging><modules><module>child</module></modules>")
@@ -428,3 +442,27 @@ dependencies { implementation 'not.cached:unused:1' }
         self.assertEqual(sum(r["kind"] == "call" for r in graph["relations"]), 1)
         self.assertTrue(any(i["stage"] == "environment" and i["coverage"] == "none"
                             and i["project"]["root"].startswith("reactor") for i in graph["issues"]))
+
+    def test_conflicting_module_environments_are_order_independent(self):
+        self.pom("parent", body="<packaging>pom</packaging><modules><module>a</module><module>b</module></modules>")
+        self.pom("a", "a/")
+        self.pom("b", "b/")
+        self.write("repo/data", "")
+        self.write("b/repo/data", "")
+        for order in [(".", "a", "b"), ("b", "a", ".")]:
+            self.write("codegraph.json", json.dumps({"projects": [
+                {"root": p, "environment": {"localRepository": "repo"}} for p in order]}))
+            self.assertEqual(self.invoke(status=2)["code"], "invalid_configuration")
+
+    def test_missing_generic_bounds_do_not_bind_and_recursive_bounds_terminate(self):
+        self.pom()
+        self.write("src/main/java/B.java", """class B {
+    <T extends Missing> void send(T x) {}
+    void send(Integer x) {}
+    <T extends Comparable<T>> void ok(T t) {}
+}""")
+        self.write("src/main/java/A.java", 'class A { void run(B b) { b.send(true); b.send("n"); b.ok(3); } }')
+        graph = self.invoke("--file", "src/main/java/A.java")
+        self.assertEqual([graph["objects"][r["targetId"]]["name"]
+                          for r in graph["relations"] if r["kind"] == "call"], ["ok"])
+        self.assertEqual(len([i for i in graph["issues"] if i.get("kind") == "call"]), 2)
