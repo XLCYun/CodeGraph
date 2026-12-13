@@ -1,0 +1,90 @@
+name: TypeScript and JavaScript regression
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/typescript.yml'
+      - 'analyzers/typescript/**'
+      - 'cmd/codegraph/**'
+      - 'internal/**'
+      - 'schema/**'
+      - 'tests/test_typescript.py'
+      - 'tools/build/**'
+      - 'tools/build_typescript.py'
+      - 'tools/verify_grafana.py'
+      - 'tools/verify_release.py'
+  push:
+    branches: ['codex/**', main]
+    paths:
+      - '.github/workflows/typescript.yml'
+      - 'analyzers/typescript/**'
+      - 'cmd/codegraph/**'
+      - 'internal/**'
+      - 'schema/**'
+      - 'tests/test_typescript.py'
+      - 'tools/build/**'
+      - 'tools/build_typescript.py'
+      - 'tools/verify_grafana.py'
+      - 'tools/verify_release.py'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    name: TypeScript pack on ${{ matrix.host }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, host: linux_amd64 }
+          - { runner: ubuntu-24.04-arm, host: linux_arm64 }
+          - { runner: macos-15-intel, host: darwin_amd64 }
+          - { runner: macos-15, host: darwin_arm64 }
+          - { runner: windows-2025, host: windows_amd64 }
+          - { runner: windows-11-arm, host: windows_arm64 }
+    env:
+      GOWORK: 'off'
+      GOTOOLCHAIN: local
+      PYTHONUTF8: '1'
+      CODEGRAPH_TYPESCRIPT_BIN: bin
+      CODEGRAPH_PACK_REGISTRY: ${{ github.workspace }}/dist/typescript/registry_${{ matrix.host }}.json
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: '1.23.8'
+          cache-dependency-path: |
+            go.sum
+            analyzers/go/go.sum
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.13'
+      - name: Package the host analyzers and validate their installation
+        run: |
+          python tools/build_typescript.py --with-go
+          go test -count=1 -v ./internal/pack -run '^TestDistribution$'
+      - name: Check binding, file selection and mixed graphs
+        run: |
+          python -m pip install 'jsonschema==4.26.0'
+          python -m unittest discover -s tests -p test_typescript.py -v
+      - name: Check Grafana v12.0.0 with only its base tsconfig installed
+        if: matrix.host == 'linux_amd64'
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/grafana.tar.gz" \
+            https://codeload.github.com/grafana/grafana/tar.gz/4c0e7045f97f356716755b47183b22e7f12bb4bf
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/tsconfig.tgz" \
+            https://registry.npmjs.org/@grafana/tsconfig/-/tsconfig-2.0.0.tgz
+          echo "0e86442807be9e45c4dc3bc673319f921e79bba04c610bde858a4858c89d4ddd  $RUNNER_TEMP/grafana.tar.gz" | sha256sum -c -
+          echo "13a1a9b0e13c2faae21dfb6e31b771454997e37a42b61a34d21dc94e39c4f6fb  $RUNNER_TEMP/tsconfig.tgz" | sha256sum -c -
+          root="$RUNNER_TEMP/grafana"
+          mkdir -p "$root"
+          tar -xzf "$RUNNER_TEMP/grafana.tar.gz" --strip-components=1 -C "$root"
+          mkdir -p "$root/node_modules/@grafana/tsconfig"
+          tar -xzf "$RUNNER_TEMP/tsconfig.tgz" --strip-components=1 -C "$root/node_modules/@grafana/tsconfig"
+          python tools/verify_grafana.py "$root" --full

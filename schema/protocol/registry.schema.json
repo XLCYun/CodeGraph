@@ -27,6 +27,11 @@
           "skipPrefixes": {"type":"array","items":{"type":"string","minLength":1}},
           "suffixes": {"type":"array","minItems":1,"uniqueItems":true,"items":{"type":"string","pattern":"^[.][A-Za-z0-9_+.-]+$"}},
           "binarySha256": {"$ref": "#/$defs/digest"},
+          "resources": {
+            "type":"object", "minProperties":1,
+            "propertyNames":{"type":"string","pattern":"^[^/\\\\:]+(/[^/\\\\:]+)*$","not":{"pattern":"(^|/)\\.{1,2}(/|$)|\\u0000"}},
+            "additionalProperties":{"$ref":"#/$defs/digest"}
+          },
           "archiveSha256": {"$ref": "#/$defs/digest"}
         }
       }

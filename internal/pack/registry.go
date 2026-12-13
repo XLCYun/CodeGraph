@@ -27,6 +27,7 @@ type Spec struct {
 	Suffixes        []string            `json:"suffixes"`
 	BinarySHA       string              `json:"binarySha256"`
 	ArchiveSHA      string              `json:"archiveSha256"`
+	Resources       map[string]string   `json:"resources,omitempty"`
 }
 
 func ParseRegistry(data []byte, target string) (Registry, error) {
@@ -43,6 +44,9 @@ func ParseRegistry(data []byte, target string) (Registry, error) {
 			return Registry{}, errors.New("duplicate pack or unknown stop marker")
 		}
 		ids[s.ID] = true
+		if !s.validResources() {
+			return Registry{}, errors.New("invalid analyzer resource manifest")
+		}
 		for _, markers := range s.BuildSystems {
 			for _, marker := range markers {
 				if !slices.Contains(s.Markers, marker) {

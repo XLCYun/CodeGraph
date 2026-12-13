@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import stat
 import struct
 import subprocess
 import tarfile
@@ -22,19 +23,63 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def digest_stream(stream):
+    h = hashlib.sha256()
+    for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+        h.update(chunk)
+    return h.hexdigest()
+
+
+def digest_file(path):
+    with path.open("rb") as stream:
+        return digest_stream(stream)
+
+
+def verify_bundle(path, entry, spec):
+    """Compare every stream against the build-time registry, without extracting."""
+    require(digest_file(path) == spec["archiveSha256"], path.name)
+    with path.open("rb") as stream:
+        verify_members(stream, path.name, entry, spec)
+
+
+def verify_members(stream, name, entry, spec, keep_entry=False):
+    require(entry not in spec.get("resources", {}), "resource shadows entry")
+    files = {entry: spec["binarySha256"], **spec.get("resources", {})}
+    exe = None
+
+    def check(filename, source):
+        nonlocal exe
+        with source:
+            require(filename in files, filename)
+            if filename == entry and keep_entry:
+                exe = source.read()
+                digest = sha(exe)
+            else:
+                digest = digest_stream(source)
+            require(files.pop(filename) == digest, filename)
+
+    if name.endswith(".zip"):
+        with zipfile.ZipFile(stream) as z:
+            for item in z.infolist():
+                if item.is_dir():
+                    continue
+                require(stat.S_IFMT(item.external_attr >> 16) in (0, stat.S_IFREG), item.filename)
+                check(item.filename, z.open(item))
+    else:
+        with tarfile.open(fileobj=stream, mode="r:gz") as z:
+            for item in z:
+                if item.isdir():
+                    continue
+                require(item.isfile() and (item.name != entry or item.mode & 0o111), item.name)
+                check(item.name, z.extractfile(item))
+    require(not files, "missing resource")
+    return exe
+
+
 def binary(asset, data):
     name, entry = asset["name"], asset["entrypoint"]
     require(sha(data) == asset["sha256"] and len(data) == asset["size"], name)
-    if name.endswith(".zip"):
-        with zipfile.ZipFile(io.BytesIO(data)) as z:
-            require(z.namelist() == [entry], name)
-            exe = z.read(entry)
-    else:
-        with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as z:
-            item, = z.getmembers()
-            require(item.name == entry and item.isfile() and item.mode & 0o111, name)
-            exe = z.extractfile(item).read()
-    require(sha(exe) == asset["binarySha256"], entry)
+    exe = verify_members(io.BytesIO(data), name, entry, asset, keep_entry=True)
     arm = asset["arch"] == "arm64"
     if asset["os"] == "darwin":
         header = struct.unpack_from("<II", exe)
@@ -104,7 +149,7 @@ def main():
         if args.public:
             url = f"https://github.com/XLCYun/CodeGraph/releases/download/{tag}/{name}"
             with urllib.request.urlopen(url, timeout=90) as response:
-                data = response.read(64 << 20)
+                data = response.read()
         else:
             data = (directory / name).read_bytes()
         require(sha(data) == sums[name], f"checksum mismatch for {name}")

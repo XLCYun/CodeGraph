@@ -2,9 +2,9 @@
 
 CodeGraph 把一份固定的项目源码构建成一张静态代码图。图中保留参数和局部变量的声明、可确定的静态类型、已知的类型实现关系，以及每个调用点的绑定结果或未解析原因。
 
-**当前可运行版本**　统一 CLI 支持 Go 工作区、单模块和多个独立项目。同一 `go.work` 的成员共享类型信息，独立项目分别加载后交付一张图。[Kubernetes v1.32.0 全工作区验证](proposals/go-analyzer/kubernetes.md)覆盖 8,017 个普通 Go 文件。抽查的 15 个调用点全部指向预期声明。不同版本的图规模和复核方法见基准记录，后续集成和发布安排见[开发计划](docs/development-plan.md)。
+**当前开发版**　统一 CLI 支持 Go、TypeScript 和 JavaScript。独立项目按各自的配置加载，最后交付一张图。[Kubernetes v1.32.0 全工作区验证](proposals/go-analyzer/kubernetes.md)覆盖 8,017 个普通 Go 文件，抽查了 15 个调用点。[Grafana v12.0.0 回归](docs/typescript.md#真实项目回归)在三个选中文件和整个 `grafana-data` 项目中复核同样的 6 个调用点。
 
-**语言支持包**　[统一 CLI](cmd/codegraph) 负责发现、安装、调度和合图。[Go 分析器](analyzers/go) 是独立模块，负责 Go 项目模型与语义绑定。参见[支持包接入协议](docs/analyzer-protocol.md)了解注册、单独构建和混合调度。当前正式接入的语言为 Go。
+**语言支持包**　[统一 CLI](cmd/codegraph) 负责发现、安装、调度和合图。[Go 分析器](analyzers/go)处理 Go 模块与工作区。[TypeScript 分析器](analyzers/typescript)使用同一套类型检查器处理 TypeScript 和 JavaScript。两者通过[支持包接入协议](docs/analyzer-protocol.md)独立运行。当前公开的预发布版只含 Go。
 
 ## 快速开始
 
@@ -16,6 +16,17 @@ CodeGraph 把一份固定的项目源码构建成一张静态代码图。图中�
 ```
 
 ### 从源码构建
+
+要同时支持三门语言，使用本机 Go SDK、Python 3 和 curl 构建。首次构建会下载并核验固定版本的 Node.js 和 TypeScript。将 `bin/` 下的启动程序和资源目录配套使用。分析项目时无需另装 Node.js，项目依赖由使用者提供。
+
+```sh
+python3 tools/build_typescript.py --with-go
+bin/codegraph build ./demo --offline > graph.json
+```
+
+默认发现 `go.work`、`go.mod`、`tsconfig.json` 和 `jsconfig.json`。可跨语言重复传入 `--file`，例如 `--file server/run.go --file web/index.ts`。[TypeScript 与 JavaScript 指南](docs/typescript.md)包含配置示例、绑定规则及当前限制。
+
+### 只构建 Go 版本
 
 在仓库根目录使用本机 Go SDK 构建。当前验证环境为 macOS ARM64、Go 1.23.8。首次构建 CodeGraph 需要取得本仓库的 Go 依赖。
 
@@ -107,7 +118,7 @@ func Run(s Store) {
 - [提案 01](proposals/01-object-relation/README.md)保留了最初的跨语言设计和[九门语言示例](proposals/01-object-relation/examples.md)。当前契约以本页链接的四份 Schema 和接口约定为准。
 - [Go 分析器提案](proposals/go-analyzer/README.md)包含[架构图](proposals/go-analyzer/architecture.png)、[配置草案](proposals/go-analyzer/configuration-v2.schema.json)、[Kubernetes 验收基准](proposals/go-analyzer/kubernetes.md)和[版本与分发方案](proposals/go-analyzer/distribution.md)。当前支持范围以[统一入口](docs/cli.md)为准。
 
-[基础 CI](.github/workflows/tests.yml) 在 PR 创建、重新打开和更新时运行 Go 模块检查、`go vet`、Go 测试、真实 CLI 构图和 JSON 契约测试。合入目标为 `codex/rebuild` 或 `main` 的相关 Go、Schema 和发布依赖改动还会触发 [Kubernetes 回归](.github/workflows/go-kubernetes.yml)，在三套项目 SDK 上复核文件清单、选定包和单文件的语义绑定，并检查六个平台的候选制品。CI 不发布版本。
+[基础 CI](.github/workflows/tests.yml) 在 PR 创建、重新打开和更新时运行 Go 模块检查、`go vet`、Go 测试、真实 CLI 构图和 JSON 契约测试。相关改动会触发 [TypeScript 与 JavaScript 回归](.github/workflows/typescript.yml)，检查六种主机的安装、混合构图与 Grafana 绑定。合入目标为 `codex/rebuild` 或 `main` 的相关改动还会触发 [Kubernetes 回归](.github/workflows/go-kubernetes.yml)，在三套项目 SDK 上复核文件清单、选定包和单文件的语义绑定，并检查六个平台的候选制品。CI 不发布版本。
 
 以下命令可在本地复核。CLI 测试会先构建两个配套程序。
 

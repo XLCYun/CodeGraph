@@ -6,7 +6,7 @@
 
 ### 开发版已经实现的部分
 
-执行 `go run ./tools/build`，得到同版本的 CLI、Go 分析器和单文件压缩包。主程序已锁定这次构建的平台、版本、压缩包摘要和可执行程序摘要。它可以验证相邻程序、读取缓存、按需下载和离线复用。[安装器测试](../../internal/pack/pack_test.go)覆盖拒绝篡改的制品和缓存。详细顺序和上限见[统一入口](../../docs/cli.md)。
+执行 `go run ./tools/build`，得到配套的 CLI、Go 分析器和 Go 归档。主程序已锁定这次构建的平台、版本、压缩包摘要和可执行程序摘要。它可以验证相邻程序、读取缓存、按需下载和离线复用。[安装器测试](../../internal/pack/pack_test.go)覆盖拒绝篡改的制品和缓存。其他语言可随包提供运行时与库文件，见[接入协议](../../docs/analyzer-protocol.md)。
 
 实际运行时只使用 PATH 选定的 SDK，`environment.goRoot` 可要求它与指定路径一致。当前开发构建的分析器依赖见 [analyzers/go/go.mod](../../analyzers/go/go.mod)，预发布构建另见 [analyzers/go/release.mod](../../analyzers/go/release.mod)。同一次命令使用 PATH 中的一套 SDK。多个 SDK 自动选择仍是后续方案。
 
