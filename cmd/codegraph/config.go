@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -99,9 +100,7 @@ func configure(o options, registry pack.Registry) ([]candidates, *contract.Failu
 			if match < 0 {
 				return nil, invalid
 			}
-			in := &groups[match].input
-			candidate.CallerEnvironment = callerEnvironment(candidate.Environment)
-			in.Projects = append(in.Projects, candidate)
+			groups[match].addConfigured(candidate)
 		}
 	}
 	if failure := routeFiles(root, groups, o.files); failure != nil {
@@ -117,6 +116,19 @@ func configure(o options, registry pack.Registry) ([]candidates, *contract.Failu
 		return nil, contract.Fail("analysis_failed", "未发现已注册语言的项目入口。")
 	}
 	return selected, nil
+}
+
+// Collapse equivalent spellings before installation, even when the planner
+// is unavailable. Only the planner can compare different environment paths.
+func (g *candidates) addConfigured(p contract.Project) {
+	for _, prev := range g.input.Projects {
+		if prev.Root == p.Root && prev.ProjectFile == p.ProjectFile && prev.Language == p.Language &&
+			prev.BuildSystem == p.BuildSystem && maps.Equal(prev.Environment, p.Environment) {
+			return
+		}
+	}
+	p.CallerEnvironment = callerEnvironment(p.Environment)
+	g.input.Projects = append(g.input.Projects, p)
 }
 
 var errEntry = errors.New("invalid project entry")

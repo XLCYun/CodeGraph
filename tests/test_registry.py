@@ -205,6 +205,35 @@ class RegistryTest(unittest.TestCase):
         config.write_text('{"projects":[{"root":"nested","language":"go"}]}')
         self.assertEqual(self.build(status=2)["code"], "invalid_configuration")
 
+    def test_normalized_candidates_are_unique_before_planning_or_installation(self):
+        (self.project / "link").symlink_to(self.marker.parent, target_is_directory=True)
+        projects = [{"root": "."}, {"root": "nested"}, {"root": "nested", "language": "sample"},
+                    {"root": "link", "projectFile": "sample.project", "environment": {}}]
+        config = self.project / "codegraph.json"
+        config.write_text(json.dumps({"projects": projects}))
+        graph = self.build()
+        self.assertEqual(sum(o["name"] == "Main" for o in graph["objects"].values()), 1)
+        self.cached.unlink()
+        issue, = self.build()["issues"]
+        self.assertEqual(issue["project"]["root"], "nested")
+        config.write_text(json.dumps({"projects": [projects[1], projects[1]]}))
+        self.assertEqual(self.build(status=2)["code"], "invalid_configuration")
+
+    def test_successful_graph_diagnostics_keep_structure_without_child_secrets(self):
+        self.marker.write_text("private-message")
+        self.env["TMPDIR"] = str(self.home)
+        sample = {"root": "nested", "environment": {"sampleRuntime": "${TMPDIR}"}}
+        for projects in ([sample], [sample, {"root": "."}]):
+            with self.subTest(count=len(projects)):
+                (self.project / "codegraph.json").write_text(json.dumps({"projects": projects}))
+                graph = self.build()
+                issue, = graph["issues"]
+                self.assertEqual(issue["reason"], "unresolved")
+                self.assertEqual(issue["site"]["file"], "nested/run.sample")
+                self.assertIn(issue["sourceId"], graph["objects"])
+                for value in (self.project, self.home, "secret-value"):
+                    self.assertNotIn(str(value), issue["message"])
+
     def test_builder_rejects_untrusted_or_inconsistent_metadata(self):
         for change in ({"platform": "other_cpu"}, {"protocol": 99},
                        {"packs": [self.spec, self.spec]},

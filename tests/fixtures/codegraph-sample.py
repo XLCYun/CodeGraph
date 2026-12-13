@@ -64,6 +64,10 @@ def symbol(name, kind, category, start):
     return {"name": name, "language": "sample", "category": category,
             "kind": kind, "declarations": [site(start, start + len(name))]}
 
+message = "Fixture diagnostic."
+if mode == "private-message":
+    message = f"{root} {project['callerEnvironment']['TMPDIR']} secret-value"
+
 print(json.dumps({
     "objects": {"1": symbol("Main", "function", "callable", 0),
                 "2": dict(symbol("s", "parameter", "value", 5), parentId="1"),
@@ -72,4 +76,4 @@ print(json.dumps({
     "relations": [{"kind": "call", "sourceId": "1", "targetId": "3", "receiverId": "2",
                    "site": site(7, 11)}],
     "issues": [{"sourceId": "1", "kind": "reference", "site": site(5, 6),
-                "reason": "unresolved", "message": "Fixture diagnostic."}]}))
+                "reason": "unresolved", "message": message}]}))

@@ -26,14 +26,13 @@ func build(ctx context.Context, tasks []task, timeout time.Duration, out io.Writ
 	}
 	defer os.Remove(file.Name())
 	defer file.Close()
-	var merged *contract.Spool
-	if len(tasks) > 1 {
-		merged, err = contract.NewSpool()
-		if err != nil {
-			return storageFailure()
-		}
-		defer merged.Close()
+	// Every output goes through the same diagnostic boundary, even when
+	// the graph has only one project and its IDs need no remapping.
+	merged, err := contract.NewSpool()
+	if err != nil {
+		return storageFailure()
 	}
+	defer merged.Close()
 	success := 0
 	for i, t := range tasks {
 		req, failure := t.req, t.failure
@@ -49,7 +48,7 @@ func build(ctx context.Context, tasks []task, timeout time.Duration, out io.Writ
 		if failure != nil {
 			// Only a failed load can be isolated. Once validation or delivery
 			// starts, any error invalidates the whole staged result.
-			if merged == nil || ctx.Err() != nil || failure.Code != "analysis_failed" {
+			if len(tasks) == 1 || ctx.Err() != nil || failure.Code != "analysis_failed" {
 				return failure
 			}
 			if err := merged.Issue(&contract.Issue{
@@ -60,7 +59,11 @@ func build(ctx context.Context, tasks []task, timeout time.Duration, out io.Writ
 			}
 			continue
 		}
-		if err := validateProject(ctx, file, req, merged, i); err != nil {
+		prefix := ""
+		if len(tasks) > 1 {
+			prefix = strconv.Itoa(i) + "/"
+		}
+		if err := validateProject(ctx, file, req, merged, prefix); err != nil {
 			return err
 		}
 		success++
@@ -71,31 +74,18 @@ func build(ctx context.Context, tasks []task, timeout time.Duration, out io.Writ
 	if ctx.Err() != nil {
 		return contract.Fail("analysis_failed", "分析已取消。")
 	}
-	if merged != nil {
-		if err := merged.Write(out); err != nil {
-			return storageFailure()
-		}
-	} else {
-		// Reuse the validated bytes for a single project.
-		if _, err := file.Seek(0, io.SeekStart); err != nil {
-			return storageFailure()
-		}
-		if _, err := io.Copy(out, file); err != nil {
-			return storageFailure()
-		}
+	if err := merged.Write(out); err != nil {
+		return storageFailure()
 	}
 	return nil
 }
 
-func validateProject(ctx context.Context, file *os.File, req contract.Request, merged *contract.Spool, index int) *contract.Failure {
+func validateProject(ctx context.Context, file *os.File, req contract.Request, merged *contract.Spool, prefix string) *contract.Failure {
 	if _, err := file.Seek(0, io.SeekStart); err != nil {
 		return storageFailure()
 	}
 	checker := contract.NewChecker(req.ProjectRoot, req.Files...)
-	var sink schema.GraphSink = checker
-	if merged != nil {
-		sink = &projectSink{checker: checker, merged: merged, prefix: strconv.Itoa(index) + "/"}
-	}
+	sink := &projectSink{checker: checker, merged: merged, prefix: prefix}
 	err := schema.ScanGraph(ctx, file, sink)
 	if ctx.Err() != nil {
 		return contract.Fail("analysis_failed", "分析已取消。")
@@ -146,5 +136,6 @@ func (s *projectSink) Issue(i *contract.Issue) error {
 	if i.SourceID != "" {
 		i.SourceID = s.prefix + i.SourceID
 	}
+	i.Message = i.PublicMessage()
 	return s.merged.Issue(i)
 }

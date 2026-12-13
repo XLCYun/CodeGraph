@@ -193,8 +193,9 @@ func Stream(ctx context.Context, req contract.Request, emit func(*contract.Graph
 			key := filepath.Join(scope.Root, scope.ProjectFile)
 			if !reported[key] {
 				reported[key] = true
-				g.Issues = append(g.Issues, contract.Issue{Project: scope, Stage: "analysis", Coverage: "partial", Reason: "missing_context",
-					Message: "部分包或类型信息不可用，请检查源码、依赖和构建条件。"})
+				issue := contract.Issue{Project: scope, Stage: "analysis", Coverage: "partial", Reason: "missing_context"}
+				issue.Message = issue.PublicMessage()
+				g.Issues = append(g.Issues, issue)
 			}
 		}
 		if err := emit(&g.Graph); err != nil {

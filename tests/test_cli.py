@@ -480,7 +480,8 @@ func Next() {}
             path.write_text("package app\n")
             (app / "link.go").symlink_to(path)
             for name in ("", "app/go.mod", "app/missing.go", str(app / "code.go"),
-                         "app/../app/code.go", "app/link.go", "app/folder.go", "app/ignored.go",
+                         "app/../app/code.go", "app/code.go/", "app/code.go/.", "app//code.go",
+                         "app/link.go", "app/folder.go", "app/ignored.go",
                          "app/code_test.go", "app/nested/code.go"):
                 with self.subTest(name=name):
                     error = self.call("build", ".", "--offline", "--file", "app/code.go",

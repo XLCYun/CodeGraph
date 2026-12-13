@@ -33,7 +33,10 @@ func SourceFiles(root string, files []string) ([]string, bool) {
 	seen := map[string]bool{}
 	for _, name := range files {
 		name = filepath.ToSlash(name)
-		if !filepath.IsLocal(name) || strings.Contains("/"+name+"/", "/../") || !NormalizedPath(name) {
+		// Accept the CLI's leading ./ shorthand, but never clean a directory
+		// suffix, an empty segment or a traversal into a valid file name.
+		name = strings.TrimPrefix(name, "./")
+		if !filepath.IsLocal(name) || name == "." || filepath.ToSlash(filepath.Clean(name)) != name || !NormalizedPath(name) {
 			return nil, false
 		}
 		rel, ok := Within(root, filepath.Join(root, name))
