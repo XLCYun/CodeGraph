@@ -159,7 +159,5 @@ func decodeRecord(rule *js.Schema, raw []byte, out any) error {
 	if err := rule.Validate(value); err != nil {
 		return err
 	}
-	dec = json.NewDecoder(bytes.NewReader(raw))
-	dec.UseNumber() // Preserve exact numeric values in language extensions.
-	return dec.Decode(out)
+	return decodeValidated(raw, value, out)
 }

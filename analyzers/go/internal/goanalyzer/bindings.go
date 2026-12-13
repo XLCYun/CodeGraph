@@ -28,19 +28,12 @@ func (f *source) reference(owner, target, semantic string, at ast.Node) {
 
 func (f *source) issue(owner, kind, reason string, at ast.Node) {
 	f.reported[f.file.PositionFor(at.Pos(), true).String()] = true
-	msg := "无法绑定此处的静态目标。"
-	if reason == "ambiguous" {
-		msg = "此处有多处声明冲突，无法唯一绑定目标。"
-	}
-	if reason == "dynamic" {
-		msg = "函数值的运行时目标不确定。"
-	}
 	if reason == "missing_context" {
 		f.missingContext[f.currentPackage] = true
-		msg = "无法加载此处引用的依赖。"
 	}
-	f.Issues = append(f.Issues, contract.Issue{SourceID: owner, Kind: kind,
-		Reason: reason, Site: f.site(at), Message: msg})
+	issue := contract.Issue{SourceID: owner, Kind: kind, Reason: reason, Site: f.site(at)}
+	issue.Message = issue.PublicMessage()
+	f.Issues = append(f.Issues, issue)
 }
 
 func ident(expr ast.Expr) *ast.Ident {

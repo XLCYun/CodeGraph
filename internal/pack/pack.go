@@ -14,12 +14,6 @@ import (
 	"runtime"
 )
 
-type Spec struct {
-	ID, Version           string
-	BinarySHA, ArchiveSHA string
-}
-
-var Go = Spec{ID: "go", Version: "0.1.0-rc.1"}
 var (
 	ErrUnavailable = errors.New("analyzer unavailable")
 	ErrIntegrity   = errors.New("invalid analyzer")

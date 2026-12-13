@@ -8,7 +8,7 @@
 
 执行 `go run ./tools/build`，得到同版本的 CLI、Go 分析器和单文件压缩包。主程序已锁定这次构建的平台、版本、压缩包摘要和可执行程序摘要。它可以验证相邻程序、读取缓存、按需下载和离线复用。[安装器测试](../../internal/pack/pack_test.go)覆盖拒绝篡改的制品和缓存。详细顺序和上限见[统一入口](../../docs/cli.md)。
 
-实际运行时只使用 PATH 选定的 SDK，`environment.goRoot` 可要求它与指定路径一致。当前开发构建的依赖见 [go.mod](../../go.mod)，预发布构建另见 [tools/release.mod](../../tools/release.mod)。同一次命令使用 PATH 中的一套 SDK。多个 SDK 自动选择仍是后续方案。
+实际运行时只使用 PATH 选定的 SDK，`environment.goRoot` 可要求它与指定路径一致。当前开发构建的分析器依赖见 [analyzers/go/go.mod](../../analyzers/go/go.mod)，预发布构建另见 [analyzers/go/release.mod](../../analyzers/go/release.mod)。同一次命令使用 PATH 中的一套 SDK。多个 SDK 自动选择仍是后续方案。
 
 ## 1. 谁提供哪一部分 Go 环境
 
@@ -35,7 +35,7 @@
 
 ### 首批兼容性实测
 
-开发构建仍使用项目根的 [go.mod](../../go.mod)。发布构建使用 Go 1.27.5 和独立的 [tools/release.mod](../../tools/release.mod)，锁定 `x/tools v0.54.0` 和 `x/mod v0.44.0`。本地 Go 1.23.8 编译的分析器遇到较新的模块语言版本可能报告 `missing_context`。更新项目 SDK 无法替换分析器中编译好的语法和类型检查库。
+统一 CLI 使用[根模块](../../go.mod)，Go 分析器使用[独立模块](../../analyzers/go/go.mod)。发布构建使用 Go 1.27.5 和独立的 [analyzers/go/release.mod](../../analyzers/go/release.mod)，锁定 `x/tools v0.54.0` 和 `x/mod v0.44.0`。本地 Go 1.23.8 编译的分析器遇到较新的模块语言版本可能报告 `missing_context`。更新项目 SDK 无法替换分析器中编译好的语法和类型检查库。
 
 在 macOS ARM64 上用同一份候选程序分别加载下列项目 SDK。SDK 来自本机或 [Go 官方下载清单](https://go.dev/dl/)，下载归档按官方 SHA-256 核验。分析期间固定 `GOTOOLCHAIN=local`。
 
@@ -91,15 +91,17 @@ CLI 固定同一平台分析器的归档摘要和二进制摘要。缓存目录�
 
 ## 4. 复现构建与验证
 
+开发分支的候选版本使用 `0.1.0-rc.2`。六组制品各有一份 `registry_<os>_<arch>.json`，与归档一起校验。下列命令不会上传制品。公开 RC1 的实测数据和下载示例沿用上节的版本。开发时可按[接入协议](../../docs/analyzer-protocol.md)单独打包分析器或只构建 CLI。
+
 在干净的源码检出目录将 Go 1.27.5 放到 PATH 首位。下例在 macOS ARM64 上执行。项目 SDK 参数为本机已准备好的 `go` 可执行文件路径，按需传入多套。
 
 ```sh
 set -eu
 export GOWORK=off GOTOOLCHAIN=local
-tag=analyzer-go-v0.1.0-rc.1
-go run -modfile=tools/release.mod ./tools/build -release
+tag=analyzer-go-v0.1.0-rc.2
+go run ./tools/build -release
 python3 tools/verify_sdks.py "bin/$tag/darwin_arm64/codegraph" /path/to/sdk/bin/go --report dist/sdk-report.json
-go run -modfile=tools/release.mod ./tools/build -release -sdk-report dist/sdk-report.json
+go run ./tools/build -release -sdk-report dist/sdk-report.json
 python3 tools/verify_release.py "dist/$tag/SHA256SUMS"
 ```
 

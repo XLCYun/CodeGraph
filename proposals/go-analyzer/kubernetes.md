@@ -82,7 +82,7 @@ for patterns in [["./..."], [m["DiskPath"] + "/..." for m in members]]:
 
 ## 4. 文件清单和选定包回归
 
-2026-12-12 在上述快照和平台上运行[可选回归测试](../../internal/goanalyzer/kubernetes_test.go)。配置和依赖选择复用 Go 分析器。范围检查读取整个工作区的文件清单。语义检查将包范围限制为第 2 节的五项，复用相同的项目模型和构图逻辑，再对序列化结果校验 Schema、引用端点和源码位置。用户 CLI 没有新增包过滤参数。
+2026-12-12 在上述快照和平台上运行[可选回归测试](../../analyzers/go/internal/goanalyzer/kubernetes_test.go)。配置和依赖选择复用 Go 分析器。范围检查读取整个工作区的文件清单。语义检查将包范围限制为第 2 节的五项，复用相同的项目模型和构图逻辑，再对序列化结果校验 Schema、引用端点和源码位置。用户 CLI 没有新增包过滤参数。
 
 | 检查 | 结果 |
 | --- | --- |
@@ -107,7 +107,7 @@ print(hashlib.sha256("".join(p + "\n" for p in paths).encode()).hexdigest())
 mkdir -p dist
 CODEGRAPH_KUBERNETES_ROOT=/absolute/path/to/kubernetes \
 CODEGRAPH_KUBERNETES_GRAPH="$PWD/dist/kubernetes-sample.json" \
-go test -count=1 -v ./internal/goanalyzer -run '^TestKubernetes'
+go -C analyzers/go test -count=1 -v ./internal/goanalyzer -run '^TestKubernetes'
 ```
 
 ### 单文件审查回归

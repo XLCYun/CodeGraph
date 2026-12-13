@@ -1,0 +1,140 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "AnalyzerRequest",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "protocol",
+    "projectRoot"
+  ],
+  "properties": {
+    "protocol": {
+      "const": 1
+    },
+    "projectRoot": {
+      "type": "string",
+      "minLength": 1
+    },
+    "files": {
+      "$ref": "#/$defs/files"
+    },
+    "operation": {
+      "const": "plan"
+    },
+    "projects": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/project"
+      }
+    },
+    "project": {
+      "$ref": "#/$defs/project"
+    }
+  },
+  "oneOf": [
+    {
+      "required": [
+        "operation",
+        "projects"
+      ],
+      "not": {
+        "required": [
+          "project"
+        ]
+      }
+    },
+    {
+      "required": [
+        "project"
+      ],
+      "not": {
+        "anyOf": [
+          {
+            "required": [
+              "operation"
+            ]
+          },
+          {
+            "required": [
+              "projects"
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "$defs": {
+    "identifier": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]*$"
+    },
+    "relativePath": {
+      "type": "string",
+      "pattern": "^[^/\\\\]+(/[^/\\\\]+)*$",
+      "not": {
+        "pattern": "^[A-Za-z]:|(^|/)\\.{1,2}(/|$)|\\u0000|^\\s*$"
+      }
+    },
+    "project": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "root",
+        "language",
+        "projectFile"
+      ],
+      "properties": {
+        "root": {
+          "description": "相对于 projectRoot 的目录，点号表示根目录本身。",
+          "anyOf": [
+            {
+              "const": "."
+            },
+            {
+              "$ref": "#/$defs/relativePath"
+            }
+          ]
+        },
+        "language": {
+          "$ref": "#/$defs/identifier"
+        },
+        "buildSystem": {
+          "$ref": "#/$defs/identifier"
+        },
+        "projectFile": {
+          "description": "相对于本项目 root 的入口文件。",
+          "$ref": "#/$defs/relativePath"
+        },
+        "callerEnvironment": {
+          "description": "启动进程时被 CLI 覆盖的临时目录变量的原值。空串表示不可用。",
+          "type": "object",
+          "propertyNames": {"enum": ["TMPDIR", "TEMP", "TMP"]},
+          "additionalProperties": {"type": "string", "not": {"pattern": "\\u0000"}}
+        },
+        "environment": {
+          "description": "本项目的工具或依赖路径。具体字段由语言适配器校验。",
+          "type": "object",
+          "propertyNames": {
+            "pattern": "^[a-z][a-zA-Z0-9]*$"
+          },
+          "additionalProperties": {
+            "type": "string",
+            "pattern": "\\S",
+            "not": {
+              "pattern": "\\u0000"
+            }
+          }
+        }
+      }
+    },
+    "files": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "#/$defs/relativePath"
+      }
+    }
+  }
+}

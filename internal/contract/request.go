@@ -5,16 +5,31 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"runtime"
+	"strings"
 )
 
 const Protocol = 1
 
 type Project struct {
-	Root        string            `json:"root"`
-	Language    string            `json:"language,omitempty"`
-	ProjectFile string            `json:"projectFile,omitempty"`
-	BuildSystem string            `json:"buildSystem,omitempty"`
-	Environment map[string]string `json:"environment,omitempty"`
+	Root              string            `json:"root"`
+	Language          string            `json:"language,omitempty"`
+	ProjectFile       string            `json:"projectFile,omitempty"`
+	BuildSystem       string            `json:"buildSystem,omitempty"`
+	Environment       map[string]string `json:"environment,omitempty"`
+	CallerEnvironment map[string]string `json:"callerEnvironment,omitempty"`
+}
+
+// EnvironmentVariable uses the caller's value for variables overridden
+// during launch, including a missing value. Other variables are inherited.
+func (p Project) EnvironmentVariable(name string) string {
+	if runtime.GOOS == "windows" {
+		name = strings.ToUpper(name)
+	}
+	if value, ok := p.CallerEnvironment[name]; ok {
+		return value
+	}
+	return os.Getenv(name)
 }
 
 // Scope lists only public project coordinates. Environment paths and

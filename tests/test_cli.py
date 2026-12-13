@@ -480,7 +480,8 @@ func Next() {}
             path.write_text("package app\n")
             (app / "link.go").symlink_to(path)
             for name in ("", "app/go.mod", "app/missing.go", str(app / "code.go"),
-                         "app/../app/code.go", "app/link.go", "app/folder.go", "app/ignored.go",
+                         "app/../app/code.go", "app/code.go/", "app/code.go/.", "app//code.go",
+                         "app/link.go", "app/folder.go", "app/ignored.go",
                          "app/code_test.go", "app/nested/code.go"):
                 with self.subTest(name=name):
                     error = self.call("build", ".", "--offline", "--file", "app/code.go",
@@ -731,6 +732,42 @@ func Run(stores []Store) {
         (self.root / "codegraph.json").write_text('{"projects":[{"root":".","projectFile":"go.mod"}]}')
         self.assertFalse(self.call("build", ".", "--offline")["issues"])
 
+    def test_unusable_workspace_marker_never_falls_back_to_module(self):
+        self.module("package demo\nfunc Run() {}\n")
+        cfg = self.root / "codegraph.json"
+        with tempfile.TemporaryDirectory() as outside:
+            target = Path(outside) / "go.work"
+            target.write_text("go 1.23.0\nuse .\n")
+            (self.root / "go.work").symlink_to(target)
+            for project in (None, {"root": "."}, {"root": ".", "language": "go"}):
+                if project:
+                    cfg.write_text(json.dumps({"projects": [project]}))
+                self.assertEqual(self.call("build", ".", "--offline", status=2)["code"],
+                                 "invalid_configuration")
+            target.unlink()
+            self.assertEqual(self.call("build", ".", "--offline", status=2)["code"],
+                             "invalid_configuration")
+            cfg.write_text('{"projects":[{"root":".","projectFile":"go.mod"}]}')
+            self.assertFalse(self.call("build", ".", "--offline")["issues"])
+
+    def test_config_uses_caller_temp_paths_even_when_children_are_isolated(self):
+        self.module("package demo\nfunc Run() {}\n")
+        scratch = self.root / "caller"
+        (scratch / "cache").mkdir(parents=True)
+        config = self.root / "codegraph.json"
+        for name in ("TMPDIR", "TEMP", "TMP"):
+            with self.subTest(name=name), patch.dict(os.environ, {name: str(scratch)}):
+                ref = "${" + name + "}"
+                project = {"root": ".", "environment": {"goModCache": ref + "/cache"}}
+                config.write_text(json.dumps({"projects": [project]}))
+                self.assertFalse(self.call("build", ".", "--offline")["issues"])
+                del os.environ[name]
+                project["environment"]["goModCache"] = ref
+                config.write_text(json.dumps({"projects": [project]}))
+                self.assertEqual(self.call("build", ".", "--offline", status=1)["code"],
+                                 "analysis_failed")
+                self.assertFalse(list(scratch.glob("codegraph-*")))
+
     def test_offline_with_real_archived_pack(self):
         import hashlib
         import sys
@@ -742,7 +779,8 @@ func Run(stores []Store) {
             ["go", "env", "GOHOSTOS", "GOHOSTARCH", "GOCACHE"], text=True
         ).splitlines()
         platform = f"{goos}_{arch}"
-        asset = f"codegraph-go_0.1.0-rc.1_{platform}" + (".zip" if EXE else ".tar.gz")
+        version = read("analyzers/go/pack.json")["version"]
+        asset = f"codegraph-go_{version}_{platform}" + (".zip" if EXE else ".tar.gz")
         archive = Path(os.environ.get("CODEGRAPH_DIST", ROOT / "dist")) / asset
         name = "codegraph-go" + EXE
         if EXE:
@@ -754,7 +792,7 @@ func Run(stores []Store) {
         self.assertEqual(payload, (self.bin / name).read_bytes())
         home = self.root / "cache-home"
         cache = home / "Library/Caches" if sys.platform == "darwin" else home
-        program = (cache / "codegraph/analyzers/go/0.1.0-rc.1" / platform
+        program = (cache / "codegraph/analyzers/go" / version / platform
                    / hashlib.sha256(payload).hexdigest() / name)
         program.parent.mkdir(parents=True)
         program.write_bytes(payload)

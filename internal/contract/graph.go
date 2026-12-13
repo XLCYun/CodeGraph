@@ -55,3 +55,24 @@ type Issue struct {
 	Stage    string    `json:"stage,omitempty"`
 	Coverage string    `json:"coverage,omitempty"`
 }
+
+// PublicMessage derives a diagnostic solely from validated fields so neither
+// local paths nor other free text from a child process reach the caller.
+func (i Issue) PublicMessage() string {
+	if i.Project != nil {
+		if i.Reason == "ambiguous" {
+			return "项目入口或构建环境存在冲突。"
+		}
+		return "部分包或类型信息不可用，请检查源码、依赖和构建条件。"
+	}
+	switch i.Reason {
+	case "ambiguous":
+		return "此处有多处声明冲突，无法唯一绑定目标。"
+	case "dynamic":
+		return "函数值的运行时目标不确定。"
+	case "missing_context":
+		return "无法加载此处引用的依赖。"
+	default:
+		return "无法绑定此处的静态目标。"
+	}
+}

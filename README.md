@@ -4,6 +4,8 @@ CodeGraph 把一份固定的项目源码构建成一张静态代码图。图中�
 
 **当前可运行版本**　统一 CLI 支持 Go 工作区、单模块和多个独立项目。同一 `go.work` 的成员共享类型信息，独立项目分别加载后交付一张图。[Kubernetes v1.32.0 全工作区验证](proposals/go-analyzer/kubernetes.md)覆盖 8,017 个普通 Go 文件。抽查的 15 个调用点全部指向预期声明。不同版本的图规模和复核方法见基准记录，后续集成和发布安排见[开发计划](docs/development-plan.md)。
 
+**语言支持包**　[统一 CLI](cmd/codegraph) 负责发现、安装、调度和合图。[Go 分析器](analyzers/go) 是独立模块，负责 Go 项目模型与语义绑定。参见[支持包接入协议](docs/analyzer-protocol.md)了解注册、单独构建和混合调度。当前正式接入的语言为 Go。
+
 ## 快速开始
 
 从 [Go 预发布版](https://github.com/XLCYun/CodeGraph/releases/tag/analyzer-go-v0.1.0-rc.1) 选择与运行主机匹配的 `codegraph_0.1.0-rc.1_<os>_<arch>` 压缩包。核对 SHA-256 后解压 CLI。首次在线执行会下载并校验该版本的 Go 分析器。后续可使用 `--offline`。离线机器也可以将同平台的 `codegraph-go` 解压到 CLI 旁边。详见[版本、校验和离线使用](proposals/go-analyzer/distribution.md)。
@@ -22,13 +24,20 @@ go run ./tools/build
 bin/codegraph build . --offline > graph.json
 ```
 
-第二条命令分析 CodeGraph 自己。将 `.` 改为目标 Go 项目目录即可分析其他模块或工作区。调用方只需要执行 `codegraph`，将同次构建的 `codegraph-go` 保留在它旁边。本地构建的程序摘要可能与预发布版不同，两个程序应配套使用。目标项目的 Go SDK 和依赖由使用者提供。
+第二条命令分析 CodeGraph 自己，包括根模块和 Go 分析器模块。将 `.` 改为目标 Go 项目目录即可分析其他模块或工作区。调用方只需要执行 `codegraph`，将同次构建的 `codegraph-go` 保留在它旁边。本地构建的程序摘要可能与预发布版不同，两个程序应配套使用。目标项目的 Go SDK 和依赖由使用者提供。
 
 ```sh
 bin/codegraph build ./demo --config ci.json --offline > demo-graph.json
 ```
 
 `ci.json` 相对 `./demo` 解析。省略时先找项目根下的 `codegraph.json`，未显式选择入口时自动发现 `go.work` 和 `go.mod`。成功时 stdout 是一张图，非零退出时 stderr 是一份错误 JSON。大型项目可用 `--timeout 30m` 调整每个分析器进程的时限，默认 15 分钟。使用方先检查退出码，再检查成功结果中的 `issues`。配置示例、支持范围和下载策略见[统一入口](docs/cli.md)。
+
+如需分别构建，以下两条命令可在不同步骤执行。第二步只需要 CLI 源码、公共依赖和来自可信构建的对应平台清单。
+
+```sh
+go run ./tools/build -analyzer-only
+go run ./tools/build -cli-only -registry dist/registry.json
+```
 
 ### 只分析指定文件
 
@@ -98,13 +107,15 @@ func Run(s Store) {
 - [提案 01](proposals/01-object-relation/README.md)保留了最初的跨语言设计和[九门语言示例](proposals/01-object-relation/examples.md)。当前契约以本页链接的四份 Schema 和接口约定为准。
 - [Go 分析器提案](proposals/go-analyzer/README.md)包含[架构图](proposals/go-analyzer/architecture.png)、[配置草案](proposals/go-analyzer/configuration-v2.schema.json)、[Kubernetes 验收基准](proposals/go-analyzer/kubernetes.md)和[版本与分发方案](proposals/go-analyzer/distribution.md)。当前支持范围以[统一入口](docs/cli.md)为准。
 
-[基础 CI](.github/workflows/tests.yml) 在 PR 创建、重新打开和更新时运行 Go 模块检查、`go vet`、Go 测试、真实 CLI 构图和 JSON 契约测试。合入目标为 `codex/rebuild` 或 `main` 的相关 Go、Schema 和发布依赖改动还会触发 [Kubernetes 回归](.github/workflows/go-kubernetes.yml)，在三套项目 SDK 上复核文件清单、选定包和单文件的语义绑定。
+[基础 CI](.github/workflows/tests.yml) 在 PR 创建、重新打开和更新时运行 Go 模块检查、`go vet`、Go 测试、真实 CLI 构图和 JSON 契约测试。合入目标为 `codex/rebuild` 或 `main` 的相关 Go、Schema 和发布依赖改动还会触发 [Kubernetes 回归](.github/workflows/go-kubernetes.yml)，在三套项目 SDK 上复核文件清单、选定包和单文件的语义绑定，并检查六个平台的候选制品。CI 不发布版本。
 
 以下命令可在本地复核。CLI 测试会先构建两个配套程序。
 
 ```sh
 go test ./...
 go vet ./...
+go -C analyzers/go test ./...
+go -C analyzers/go vet ./...
 uv run --with jsonschema python -m unittest discover -s tests -v
 ```
 
