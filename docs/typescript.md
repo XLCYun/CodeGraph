@@ -32,7 +32,7 @@ bin/codegraph build ./demo --offline --file web/src/run.ts > review.json
 ```
 
 - `language` 选择支持包。源码对象按实际扩展名区分语言。支持 `.ts`、`.tsx`、`.mts`、`.cts`、`.js`、`.jsx`、`.mjs`、`.cjs`。JavaScript 的纳入和类型检查遵循 `allowJs`、`checkJs` 等项目配置。本包不接受额外的 `environment` 键。
-- [编译器 API](https://github.com/microsoft/TypeScript/wiki/Using-the-Compiler-API)解析继承配置、根文件、模块解析选项和路径别名。项目范围包括从根文件实际加载的本地导入。没有作为根文件或被导入的文件不会展开。只读已有依赖和类型声明，不运行项目脚本，不生成编译输出。
+- [编译器 API](https://github.com/microsoft/TypeScript/wiki/Using-the-Compiler-API)解析继承配置、根文件、模块解析选项和路径别名。项目范围包括从根文件实际加载的本地导入。没有作为根文件或被导入的文件不会展开。只读已有依赖和类型声明，不运行项目脚本，不生成编译输出。分析进程关闭 `traceResolution` 和 `noCheck`，保证标准流只输出协议 JSON，并保留绑定所需的类型诊断。原始配置文件不变。
 - 按 [Project References](https://www.typescriptlang.org/docs/handbook/project-references.html) 遍历子项目。每个配置建立自己的 Program，同一引用树里优先使用被引用项目的源码，重复发现的子入口不再另起任务。多个独立入口都能直接认领同一选中文件时返回 `invalid_request`，可用显式配置缩小范围。
 - `--file` 只展开选中文件。对直接指向的其他源码声明保留归属和 `code.declaration_only`。已经解析到的第三方声明使用 `origin: "external"`。依赖缺失时保留其余可信结果，检查 `issues` 中的位置和项目覆盖缺口。缺少继承的配置会影响对应项目，语法错误的配置返回 `invalid_configuration`。
 
@@ -58,7 +58,11 @@ function run(s: Store, x: any) {
 
 在这个样例上比较了 6.0.3 和 [7.1.1 RC](https://devblogs.microsoft.com/typescript/announcing-typescript-7-1-rc/)。两者都能选中正确的两个重载，也都可能在 TS2769 时返回第一个签名。当前采用 6.0.3，AST、符号、类型和诊断可在同一个 Node.js 进程内取得。7.1 RC 的实验结果仅用于选型。
 
-多处接口声明合并位置，重载和遮蔽变量分别保留。显式继承和实现使用 `code.extends`、`code.implements`。不枚举结构兼容类型，不推断运行时分派。当前优先覆盖命名类型、基本类型和实际可定位的调用。复杂联合类型、生成类型和动态属性可能没有唯一目标。没有 Vue 单文件组件、打包器插件或运行时模块别名的专用加载器。
+多处接口声明合并位置，重载和遮蔽变量分别保留。显式继承和实现逐项检查，使用 `code.extends`、`code.implements`。不枚举结构兼容类型，不推断运行时分派。
+
+- `Box<number>` 与 `Box<string>` 使用不同的 `generic_instance` 对象。每个实例经 `typescript.generic_type` 指向 `Box` 声明。类型检查器在同一 Program 内认定相同的实例可共用 ID。
+- `const Ctor = Disk` 的类型是构造器类型，沿 `typescript.constructor_of` 可找到类。`const disk = new Disk()` 的类型指向类的实例类型。没有显式构造器时，可确认的构造调用指向类下的隐式构造器。
+- 当前优先覆盖命名类型、基本类型和实际可定位的调用。复杂联合类型、生成类型和动态属性可能没有唯一目标。没有 Vue 单文件组件、打包器插件或运行时模块别名的专用加载器。
 
 ## 真实项目回归
 

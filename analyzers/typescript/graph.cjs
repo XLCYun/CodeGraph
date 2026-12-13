@@ -33,11 +33,13 @@ const kinds = new Map([
   [K.BindingElement, ['value','local_variable']],
   [K.ClassStaticBlockDeclaration, ['execution_region','static_block']],
 ]);
-function binding(node) {
-  return ts.isVariableDeclaration(node) || ts.isParameter(node) || ts.isBindingElement(node);
+function typedValue(node) {
+  return ts.isVariableDeclaration(node) || ts.isParameter(node) || ts.isBindingElement(node) ||
+    ts.isPropertyDeclaration(node) || ts.isPropertySignature(node);
 }
 function anchor(d) {
   if (d.name && !ts.isBindingPattern(d.name)) return d.name;
+  if (ts.isConstructorDeclaration(d)) return d.getChildren().find(n => n.kind === K.ConstructorKeyword);
   if (ts.isArrowFunction(d)) return d.equalsGreaterThanToken;
   return d.getFirstToken();
 }
@@ -56,6 +58,15 @@ function sourcePath(root, sf) {
 function programFiles(root, parsed) {
   const host = ts.createCompilerHost(parsed.options, true);
   host.useSourceOfProjectReferenceRedirect = () => true;
+  host.trace = () => {};
+  // The CLI counts the UTF-8 BOM as the first UTF-16 code unit. The default
+  // compiler host strips it, shifting every first-line source range.
+  const read = host.readFile;
+  host.readFile = file => {
+    if (!/\.[cm]?[jt]sx?$/.test(file)) return read(file);
+    try { return fs.readFileSync(file, 'utf8'); }
+    catch { return undefined; }
+  };
   const program = ts.createProgram({rootNames: parsed.fileNames, options: parsed.options,
     projectReferences: parsed.projectReferences, host});
   const sources = new Map();
@@ -74,6 +85,8 @@ function projectGraph(root, configs, files) {
   const objects = Object.create(null), relations = [], issues = [];
   const ids = new Map(), edges = new Set(), paths = new Map();
   const primitives = new Map();
+  const constructors = new Map();
+  let nextType = 0;
   const selected = files ? new Set(files) : undefined;
   function fileOf(sf) {
     if (!paths.has(sf)) paths.set(sf, sourcePath(root, sf));
@@ -120,6 +133,10 @@ function projectGraph(root, configs, files) {
     const missing = program.getOptionsDiagnostics().some(d => [6053, 2688].includes(d.code));
     const symbol = n => unalias(checker, checker.getSymbolAtLocation(n));
     const declaration = sym => sym?.valueDeclaration ?? sym?.declarations?.[0];
+    // A name can have separate declarations in the type and value spaces
+    // (e.g. the built-in Date interface and the Date constructor variable).
+    const typeDeclaration = sym => sym?.declarations?.find(d => kinds.get(d.kind)?.[0] === 'type');
+    const typeTarget = node => object(typeDeclaration(symbol(node)));
     const target = node => object(declaration(symbol(node)));
 
     function parent(n, executable = false) {
@@ -133,7 +150,9 @@ function projectGraph(root, configs, files) {
       // A symbol may have several declaration sites. Method signatures
       // deliberately retain separate identities, even on the same symbol.
       let parts = [d];
-      if (ts.isInterfaceDeclaration(d) || ts.isModuleDeclaration(d)) {
+      const redeclaredVar = ts.isVariableDeclaration(d) && ts.isVariableDeclarationList(d.parent) &&
+        !(d.parent.flags & ts.NodeFlags.BlockScoped) && ts.isIdentifier(d.name);
+      if (ts.isInterfaceDeclaration(d) || ts.isModuleDeclaration(d) || redeclaredVar) {
         const merged = symbol(d.name)?.declarations?.filter(other =>
           other.kind === d.kind && fileOf(other.getSourceFile()).name);
         if (merged?.length) {
@@ -187,23 +206,54 @@ function projectGraph(root, configs, files) {
       return primitives.get(key);
     }
 
-    function emitType(d, id) {
-      if (binding(d) || ts.isPropertyDeclaration(d) || ts.isPropertySignature(d)) {
-        if (d.type && ts.isTypeReferenceNode(d.type)) {
-          const ref = d.type.typeName;
-          const type = target(ref);
-          const at = ts.isQualifiedName(ref) ? ref.right : ref;
-          if (objects[type]?.category === 'type') edge(id, type, 'code.has_type', at);
-          else issue(id, 'reference', at, 'unresolved');
-        } else if (d.name && !ts.isBindingPattern(d.name)) {
-          const type = checker.getTypeAtLocation(d.name);
-          const scalar = primitive(type, objects[id].language);
-          if (scalar) edge(id, scalar, 'code.has_type', d.type);
-          if (d.type) return;
-          const decl = declaration(type.aliasSymbol ?? type.getSymbol());
-          if (decl && kinds.get(decl.kind)?.[0] === 'type') edge(id, object(decl), 'code.has_type');
-        }
+    // Instances are keyed by compiler type identity within this Program.
+    // Their printed spelling is for display only.
+    const instances = new Map();
+    function namedType(type, base) {
+      const args = type.aliasTypeArguments ?? (type.objectFlags & ts.ObjectFlags.Reference
+        ? checker.getTypeArguments(type) : []);
+      const ctor = objects[base].kind === 'class' && (type.objectFlags & ts.ObjectFlags.Anonymous);
+      if (!ctor && !args.length) return base;
+      if (!instances.has(type)) {
+        const id = 'type/' + nextType++;
+        const display = checker.typeToString(type);
+        objects[id] = {language: objects[base].language, category: 'type',
+          kind: ctor ? 'constructor_type' : 'generic_instance', name: display.includes('import(') ? null : display,
+          origin: 'implicit', declarations: []};
+        instances.set(type, id);
+        edge(id, base, ctor ? 'typescript.constructor_of' : 'typescript.generic_type');
       }
+      return instances.get(type);
+    }
+    function emitType(d, id) {
+      if (!typedValue(d) || !d.name) return;
+      if (d.type && ts.isTypeReferenceNode(d.type)) {
+        const ref = d.type.typeName;
+        const base = typeTarget(ref);
+        const at = ts.isQualifiedName(ref) ? ref.right : ref;
+        if (base) edge(id, namedType(checker.getTypeFromTypeNode(d.type), base), 'code.has_type', at);
+        else issue(id, 'reference', at, 'unresolved');
+        return;
+      }
+      if (ts.isBindingPattern(d.name)) return;
+      const type = checker.getTypeAtLocation(d.name);
+      const base = !d.type && object(typeDeclaration(type.aliasSymbol ?? type.getSymbol()));
+      const to = base ? namedType(type, base) : primitive(type, objects[id].language);
+      if (to) edge(id, to, 'code.has_type', d.type);
+    }
+
+    function defaultConstructor(expr) {
+      const d = typeDeclaration(checker.getTypeAtLocation(expr).getSymbol());
+      if (!d || !ts.isClassLike(d) || d.members.some(ts.isConstructorDeclaration)) return;
+      const parentId = object(d);
+      if (!parentId) return;
+      if (!constructors.has(parentId)) {
+        const id = 'ctor/' + parentId;
+        objects[id] = {language: objects[parentId].language, category: 'callable', kind: 'constructor',
+          name: 'constructor', parentId, origin: 'implicit', declarations: []};
+        constructors.set(parentId, id);
+      }
+      return constructors.get(parentId);
     }
 
     for (const [file, sf] of sources) {
@@ -213,25 +263,57 @@ function projectGraph(root, configs, files) {
       const used = new Set();
       const errorsAt = n => diagnostics.filter(d => d.category === ts.DiagnosticCategory.Error &&
           d.start >= n.getStart(sf) && d.start < n.end);
+      function importProblem(name) {
+        const raw = checker.getSymbolAtLocation(name);
+        if (!(raw?.flags & ts.SymbolFlags.Alias) || unalias(checker, raw)?.declarations?.length) return;
+        const entry = raw.declarations?.[0];
+        const imp = entry && ts.findAncestor(entry, ts.isImportDeclaration);
+        if (imp) return symbol(imp.moduleSpecifier) ? 'unresolved' : 'missing_context';
+      }
+      function callProblem(expr) {
+        const direct = importProblem(expr);
+        if (direct) return direct;
+        if (!ts.isCallExpression(expr)) return;
+        const d = checker.getResolvedSignature(expr)?.declaration;
+        if (d?.type && ts.isTypeReferenceNode(d.type) && !fileOf(d.getSourceFile()).name) {
+          return importProblem(d.type.typeName);
+        }
+      }
       function call(n, from) {
         const expr = ts.skipOuterExpressions(n.expression);
         const member = ts.isPropertyAccessExpression(expr) || ts.isElementAccessExpression(expr);
-        const at = ts.isPropertyAccessExpression(expr) ? expr.name : ts.isElementAccessExpression(expr)
-          ? expr.argumentExpression : ts.isIdentifier(expr) ? expr :
-          n.getChildren().find(node => node.kind === K.OpenParenToken) ?? expr;
-        used.add(at);
+        const receiverExpr = member && ts.skipOuterExpressions(expr.expression);
+        const indexed = ts.isElementAccessExpression(expr) && !ts.isStringLiteralLike(expr.argumentExpression);
+        const at = indexed ? receiverExpr.name ?? receiverExpr.getFirstToken() ?? receiverExpr :
+          ts.isElementAccessExpression(expr) ? expr.argumentExpression :
+          ts.isPropertyAccessExpression(expr) ? expr.name : ts.isIdentifier(expr) ? expr :
+            n.getChildren().find(node => node.kind === K.OpenParenToken) ?? expr;
+        if (!indexed) used.add(at);
         const signature = checker.getResolvedSignature(n);
         // The checker can return a recovery signature even for TS2769.
-        const errors = errorsAt(n);
-        if (errors.length) {
+        const errors = errorsAt(n).filter(error => {
+          // A callback body has its own diagnostics. A failure inside it
+          // does not by itself make the enclosing call ambiguous.
+          for (let p = ts.getTokenAtPosition(sf, error.start); p && p !== n; p = p.parent) {
+            if (p.parent && ts.isFunctionLike(p.parent) && p.parent.body === p) return false;
+          }
+          return true;
+        });
+        const recovered = signature?.flags & ts.SignatureFlags.IsSignatureCandidateForOverloadFailure;
+        if (recovered || errors.length) {
           const reason = errors.some(e => [2307, 7016].includes(e.code)) ? 'missing_context' : 'unresolved';
           issue(from, 'call', at, reason);
         } else {
-          const to = checker.getTypeAtLocation(expr).isUnion() ? undefined : object(signature?.declaration);
-          const receiver = member && (ts.isIdentifier(expr.expression) || ts.isPropertyAccessExpression(expr.expression))
-            ? target(expr.expression) : undefined;
-          if (to) edge(from, to, undefined, at, receiver);
-          else issue(from, 'call', at, 'dynamic');
+          let to;
+          if (!checker.getTypeAtLocation(expr).isUnion()) {
+            to = object(signature?.declaration);
+            if (!to && signature && ts.isNewExpression(n)) to = defaultConstructor(expr);
+          }
+          if (to) {
+            const receiver = member && (ts.isIdentifier(receiverExpr) || ts.isPropertyAccessExpression(receiverExpr))
+              ? target(receiverExpr) : undefined;
+            edge(from, to, undefined, at, receiver);
+          } else issue(from, 'call', at, callProblem(receiverExpr || expr) ?? 'dynamic');
         }
       }
       function imports(n) {
@@ -244,7 +326,7 @@ function projectGraph(root, configs, files) {
         for (const name of names) {
           const to = target(name);
           if (to) edge(from, to, 'code.imports', name);
-          else issue(from, 'reference', name, 'missing_context');
+          else issue(from, 'reference', name, symbol(module) ? 'unresolved' : 'missing_context');
         }
       }
       function reference(n) {
@@ -280,16 +362,17 @@ function projectGraph(root, configs, files) {
           for (const base of n.types) {
             const at = base.expression.name ?? base.expression;
             used.add(at);
-            const to = target(base.expression);
-            if (to && !errorsAt(n.parent.name ?? base).some(d => [2420, 2415, 2430].includes(d.code))) {
+            const to = typeTarget(base.expression);
+            const compatible = checker.isTypeAssignableTo(
+              checker.getTypeAtLocation(n.parent), checker.getTypeAtLocation(base));
+            if (to && compatible && !errorsAt(base).length) {
               edge(object(n.parent), to, semantic, at);
             } else issue(object(n.parent), 'reference', at, 'unresolved');
           }
         }
-        if (ts.isTypeReferenceNode(n) && !(n.parent.type === n &&
-            (binding(n.parent) || ts.isPropertyDeclaration(n.parent) || ts.isPropertySignature(n.parent)))) {
+        if (ts.isTypeReferenceNode(n) && !(n.parent.type === n && typedValue(n.parent))) {
           const at = ts.isQualifiedName(n.typeName) ? n.typeName.right : n.typeName;
-          const to = target(n.typeName);
+          const to = typeTarget(n.typeName);
           if (to) edge(object(parent(n)), to, 'code.type_use', at);
           else issue(object(parent(n)), 'reference', at, 'unresolved');
         }

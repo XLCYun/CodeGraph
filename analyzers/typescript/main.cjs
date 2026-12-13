@@ -59,8 +59,8 @@ function loadProjects(root, projects) {
     const key = fs.realpathSync(file);
     check(local(relative(key, root)) && !parents.has(key), 'invalid_configuration');
     if (configs.has(key)) return configs.get(key);
-    const parsed = ts.getParsedCommandLineOfConfigFile(key, {}, {
-      ...ts.sys, onUnRecoverableConfigFileDiagnostic() { throw new Failure('invalid_configuration'); }
+    const parsed = ts.getParsedCommandLineOfConfigFile(key, {traceResolution: false, noCheck: false}, {
+      ...ts.sys, trace() {}, write() {}, onUnRecoverableConfigFileDiagnostic() { throw new Failure('invalid_configuration'); }
     });
     const missingBase = diagnostic => [5083, 6053].includes(diagnostic.code);
     check(parsed && !parsed.errors.some(d => ![18002, 18003].includes(d.code) && !missingBase(d)), 'invalid_configuration');

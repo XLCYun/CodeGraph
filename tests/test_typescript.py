@@ -180,3 +180,84 @@ class TypeScriptTest(unittest.TestCase):
         self.assertEqual(self.objects[self.named("save")]["declarations"], [])
         self.assertIn((".", "none"), [(i["project"]["root"], i.get("coverage"))
                                       for i in self.issues if "project" in i])
+
+    def test_callback_error_does_not_hide_outer_call(self):
+        self.write("tsconfig.json", "{}")
+        self.write("main.ts", "\ufefffunction visit(cb: () => void) {}\n"
+                   "visit(() => { missing() });\n"
+                   "var total = 1; var total = 2; total++;")
+        self.build()
+        self.assertEqual([e["targetId"] for e in self.edges if e["kind"] == "call"], [self.named("visit")])
+        self.assertEqual(self.objects[self.named("visit")]["declarations"][0]["start"], [0, 10])
+        self.assertEqual(len(self.objects[self.named("total")]["declarations"]), 2)
+        self.assertEqual([i["site"]["start"] for i in self.issues if i.get("kind") == "call"], [[1, 14]])
+
+    def test_compiler_output_options_and_invalid_implementation(self):
+        self.store()
+        self.write("tsconfig.json", '{"compilerOptions":{"noCheck":true,"traceResolution":true,'
+                   '"module":"esnext","moduleResolution":"bundler","paths":{"@api":["./exports.ts"]}}}')
+        self.write("invalid.ts", 'import {Store} from "./store";\n'
+                   'class Bad implements Store { save(x:boolean){} }')
+        self.build()
+        self.assertEqual([e["site"]["start"][0] for e in self.edges if e["kind"] == "call"
+                          and e["site"]["file"] == "run.ts"], [3, 4])
+        self.assertEqual([e["sourceId"] for e in self.edges if e.get("semantic") == "code.implements"],
+                         [self.named("Disk")])
+
+    def test_type_instantiations_and_constructor_identity(self):
+        self.write("tsconfig.json", '{"compilerOptions":{"strict":true}}')
+        self.write("main.ts", 'interface Box<T> { item:T }\nclass Disk {}\n'
+                   'function f(n: Box<number>, s: Box<string>){ const copy = n; }\n'
+                   'const Ctor = Disk, disk = new Disk();')
+        self.build()
+        types = {self.objects[e["sourceId"]]["name"]: e["targetId"] for e in self.edges
+                 if e.get("semantic") == "code.has_type"}
+        self.assertNotEqual(types["n"], types["s"])
+        self.assertEqual(types["n"], types["copy"])
+        self.assertEqual({e["sourceId"] for e in self.edges if e.get("semantic") == "typescript.generic_type"
+                          and e["targetId"] == self.named("Box")}, {types["n"], types["s"]})
+        self.assertNotEqual(types["Ctor"], types["disk"])
+        self.assertEqual(types["disk"], self.named("Disk"))
+        ctor, = [self.objects[e["targetId"]] for e in self.edges if e["kind"] == "call"]
+        self.assertEqual((ctor["parentId"], ctor["origin"]), (types["disk"], "implicit"))
+
+    def test_independent_interfaces_receivers_and_unresolved_imports(self):
+        self.write("tsconfig.json", '{"compilerOptions":{"strict":true}}')
+        self.write("lib.ts", "export const present = 1")
+        self.write("main.ts", 'import {absent} from "./lib";\n'
+                   'interface A { f():void } interface B { g():void }\n'
+                   'class C implements A, B { f(){} }\n'
+                   'function run(s:A, callbacks:any[], i:number){\n'
+                   ' (s!).f(); callbacks[i](); absent(); }')
+        self.build()
+        self.assertEqual([e["targetId"] for e in self.edges if e.get("semantic") == "code.implements"],
+                         [self.named("A")])
+        call, = [e for e in self.edges if e["kind"] == "call"]
+        self.assertEqual(call["receiverId"], self.named("s"))
+        self.assertIn(self.named("i"), [e["targetId"] for e in self.edges if e.get("semantic") == "code.reads"])
+        self.assertFalse(any(i["reason"] == "missing_context" for i in self.issues))
+        self.assertCountEqual([(i["reason"], i["site"]["start"]) for i in self.issues if i.get("kind") == "call"],
+                              [("dynamic", [4, 11]), ("unresolved", [4, 27])])
+
+    def test_type_namespace_and_incomplete_external_signature(self):
+        self.write("tsconfig.json", '{"compilerOptions":{"skipLibCheck":true,"module":"esnext","moduleResolution":"bundler"}}')
+        self.write("main.ts", 'import { load } from "lib";\nclass C { public constructor(){} }\n'
+                   'export function f(d: Date):Date {const x=d; load().go(); return x}')
+        self.write("node_modules/lib/index.d.ts", 'import { T } from "absent"; export function load(): T')
+        self.build()
+        types = {self.objects[e["sourceId"]]["name"]: e["targetId"] for e in self.edges
+                 if e.get("semantic") == "code.has_type"}
+        self.assertEqual(types["d"], types["x"])
+        self.assertEqual(self.objects[types["d"]]["category"], "type")
+        self.assertIn(types["d"], [e["targetId"] for e in self.edges if e.get("semantic") == "code.type_use"])
+        self.assertEqual(self.objects[self.named("constructor")]["declarations"][0]["start"], [1, 17])
+        self.assertIn("partial", [i.get("coverage") for i in self.issues])
+        self.assertIn("missing_context", [i["reason"] for i in self.issues if i.get("kind") == "call"])
+
+    def test_suppressed_overload_failure(self):
+        self.write("jsconfig.json", "{}")
+        self.write("lib.d.ts", "export function f(x:string):void; export function f(x:number):void")
+        self.write("main.js", 'import { f } from "./lib";\nf(true);\nf(42);')
+        self.build()
+        self.assertEqual([e["site"]["start"] for e in self.edges if e["kind"] == "call"], [[2, 0]])
+        self.assertIn("unresolved", [i["reason"] for i in self.issues if i.get("kind") == "call"])
