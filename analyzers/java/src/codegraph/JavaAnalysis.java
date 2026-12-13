@@ -58,14 +58,23 @@ final class JavaAnalysis {
                 context.sources.put(tree, src);
                 if (src.owner == unit && graph.expanded(src.file)) expanded.add(src);
             }
+            var malformed = new HashSet<JavaFileObject>();
+            for (var d : errors.getDiagnostics())
+                if (d.getKind() == Diagnostic.Kind.ERROR) malformed.add(d.getSource());
             task.analyze();
             if (errors.getDiagnostics().stream().anyMatch(d -> d.getCode().contains("already.defined")
                     || d.getCode().contains("duplicate.class") || d.getCode().contains("name.clash")))
                 context.findConflicts();
+            boolean parseError = false;
             for (var src : expanded) {
+                if (malformed.contains(src.unit.getSourceFile())) {
+                    parseError = true;
+                    if (src.unit.getTypeDecls().stream().noneMatch(t -> t instanceof ClassTree)) continue;
+                }
                 var scanner = new Bindings(context, src, errors.getDiagnostics());
                 scanner.scan(src.unit, context.packageId(src));
             }
+            if (parseError) graph.incomplete(unit, "analysis");
         }
     }
 
@@ -111,10 +120,11 @@ final class JavaAnalysis {
 
     String packageId(Source src) {
         Tree pkg = src.unit.getPackageName();
-        if (pkg == null) return null;
+        if (pkg == null) return graph.object("unnamed:" + Main.relative(graph.root, src.owner.dir),
+            new Graph.Symbol("package", "container", null, null, "implicit"), null, null);
         String name = pkg.toString();
         String key = "p:" + Main.relative(graph.root, src.owner.dir) + ":" + name;
-        return graph.object(key, "package", "container", name, null, null, null,
+        return graph.object(key, new Graph.Symbol("package", "container", name, null, null), null,
                             src.location(src.start(pkg), src.end(pkg)));
     }
 
@@ -163,10 +173,13 @@ final class JavaAnalysis {
             key = "s:" + src.file + ":" + declaration.get("start") + ":" + kind;
         } else {
             origin = src != null || (enclosing != null && trees.getPath(enclosing) != null) ? "implicit" : "external";
-            key = origin + ":" + scope + ":" + parent + ":" + kind + ":" + e;
+            // A source member synthesized by javac is shared by all clients
+            // of its declaring type. Classpath-only symbols remain scoped.
+            String namespace = origin.equals("implicit") && parent != null ? parent : scope + ":" + parent;
+            key = origin + ":" + namespace + ":" + kind + ":" + e;
         }
-        String id = graph.object(key, kind, category(e), name.isEmpty() ? null : name, parent, signature,
-                                 origin, declaration);
+        var symbol = new Graph.Symbol(kind, category(e), name.isEmpty() ? null : name, signature, origin);
+        String id = graph.object(key, symbol, parent, declaration);
         ids.put(e, id);
         return id;
     }

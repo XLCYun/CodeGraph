@@ -35,6 +35,8 @@ class JavaTest(unittest.TestCase):
         self.assertFalse(proc.stdout if status else proc.stderr)
         result = json.loads(proc.stderr if status else proc.stdout, object_pairs_hook=unique_keys)
         schema = "build-error" if status else "codegraph"
+        if not status and payload and payload.get("operation") == "plan":
+            schema = "protocol/plan"
         Draft202012Validator(read(f"schema/{schema}.schema.json")).validate(result)
         return result
 
@@ -263,3 +265,114 @@ class Disk extends Base implements Store {
         issue, = graph["issues"]
         self.assertEqual((issue["coverage"], issue["project"]["root"]), ("partial", "app"))
         self.assertNotIn(str(self.root), json.dumps(graph))
+
+    def test_constructor_and_invalid_arguments_do_not_use_recovered_overloads(self):
+        self.pom()
+        self.write("src/main/java/Bad.java", """class Bad {
+    Bad(Integer n) {} Bad(String s) {}
+    void send(Integer n) {} void send(String s) {}
+    void ok() {}
+    void run() {
+        new Bad(null);
+        send(missing);
+        send(unknown());
+        ok();
+    }
+}
+""")
+        graph = self.invoke()
+        self.assertEqual([graph["objects"][r["targetId"]]["name"]
+                          for r in graph["relations"] if r["kind"] == "call"], ["ok"])
+        faults = {tuple(i["site"]["start"]): i["reason"] for i in graph["issues"] if i.get("kind") == "call"}
+        self.assertEqual(faults, {(5, 12): "ambiguous", (6, 8): "unresolved",
+                                  (7, 8): "unresolved", (7, 13): "unresolved"})
+
+    def test_invalid_maven_sibling_does_not_hide_a_valid_project(self):
+        self.pom(root="good/")
+        self.example("good/src/main/java/demo/")
+        self.write("bad/pom.xml", "<not-xml")
+        selection = self.invoke("--file", "good/src/main/java/demo/Run.java")
+        self.assertEqual(selection["issues"], [])
+        graph = self.invoke()
+        self.assertEqual(sum(r["kind"] == "call" for r in graph["relations"]), 1)
+        issue, = graph["issues"]
+        self.assertEqual((issue["coverage"], issue["project"]["root"]), ("none", "bad"))
+
+    def test_static_import_targets_same_symbol_as_call(self):
+        self.pom()
+        self.write("src/main/java/lib/Util.java",
+                   "package lib; public class Util { public static void work() {} }")
+        self.write("src/main/java/App.java",
+                   "import static lib.Util.work; class App { void run() { work(); } }")
+        graph = self.invoke("--file", "src/main/java/App.java")
+        self.assertEqual(graph["issues"], [])
+        imp, = [r for r in graph["relations"] if r.get("semantic") == "code.imports"]
+        call, = [r for r in graph["relations"] if r["kind"] == "call"]
+        self.assertEqual(imp["targetId"], call["targetId"])
+        self.assertEqual(imp["site"]["start"], [0, 23])
+
+    def test_unicode_escape_preserves_physical_name_span(self):
+        self.pom()
+        self.write("src/main/java/Names.java", "class Names {\n"
+                   "    void \\u0066oo() {}\n"
+                   "    void run() { \\uu0066oo(); }\n}\n")
+        graph = self.invoke()
+        self.assertEqual(graph["issues"], [])
+        call, = [r for r in graph["relations"] if r["kind"] == "call"]
+        obj = graph["objects"][call["targetId"]]
+        self.assertEqual(obj["name"], "foo")
+        d, = obj["declarations"]
+        self.assertEqual((d["start"], d["end"]), ([1, 9], [1, 17]))
+        self.assertEqual((call["site"]["start"], call["site"]["end"]), ([2, 17], [2, 26]))
+
+    def test_reactor_shares_implicit_members_and_resolves_environment_per_root(self):
+        body = """<packaging>pom</packaging><modules><module>api</module><module>first</module>
+                    <module>second</module></modules>"""
+        self.pom("parent", body=body)
+        self.pom("api", "api/")
+        self.write("api/src/main/java/lib/Api.java", "package lib; public class Api {}")
+        for client in ("first", "second"):
+            self.pom(client, client + "/", """<dependencies><dependency>
+                     <groupId>example</groupId><artifactId>api</artifactId><version>1</version>
+                     </dependency></dependencies>""")
+            self.write(client + "/src/main/java/Run.java", "class Run { void run() { new lib.Api(); } }")
+        graph = self.invoke()
+        calls = [r["targetId"] for r in graph["relations"] if r["kind"] == "call"]
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(len(set(calls)), 1)
+        self.assertEqual(graph["objects"][calls[0]]["origin"], "implicit")
+        self.write("repo/data", "")
+        self.write("api/repo/data", "")
+        self.write("codegraph.json", json.dumps({"projects": [
+            {"root": root, "environment": {"localRepository": "repo"}} for root in (".", "api")]}))
+        self.assertEqual(self.invoke(status=2)["code"], "invalid_configuration")
+
+    @unittest.skipUnless(os.getenv("GRADLE_HOME"), "requires a local Gradle installation")
+    def test_gradle_plan_checks_actual_membership_and_diagnostics(self):
+        self.write("settings.gradle", "rootProject.name = 'example'\ninclude 'api'\n")
+        self.write("api/build.gradle", """plugins { id 'java' }
+dependencies { implementation 'not.cached:unused:1' }
+""")
+        self.example("api/src/main/java/demo/")
+        self.write("detached/build.gradle", "plugins { id 'java' }\n")
+        projects = [{"language": "java", "root": root, "projectFile": marker} for root, marker in
+                    ((".", "settings.gradle"), ("api", "build.gradle"), ("detached", "build.gradle"))]
+        request = dict(protocol=1, operation="plan", projectRoot=str(self.root),
+                       projects=projects, trustWorkspace=True)
+        plan = self.invoke(payload=request)
+        self.assertEqual([job["projectIndex"] for job in plan["jobs"]], [0, 2])
+        self.write("codegraph.json", json.dumps({"projects": [projects[0]]}))
+        graph = self.invoke("--trust-workspace")
+        issue, = [i for i in graph["issues"] if "coverage" in i]
+        self.assertEqual((issue["project"]["root"], issue["project"]["projectFile"], issue["coverage"]),
+                         ("api", "build.gradle", "partial"))
+
+    def test_bad_source_is_not_a_successful_empty_project(self):
+        self.pom()
+        self.write("src/main/java/Bad.java", "this is not Java")
+        self.assertEqual(self.invoke(status=1)["code"], "analysis_failed")
+        self.write("src/main/java/Good.java", "class Good {}")
+        graph = self.invoke()
+        self.assertTrue(any(o["name"] == "Good" for o in graph["objects"].values()))
+        self.assertTrue(any(i.get("stage") == "analysis" and i["coverage"] == "partial"
+                            for i in graph["issues"]))

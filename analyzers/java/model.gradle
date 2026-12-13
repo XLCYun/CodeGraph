@@ -24,7 +24,7 @@ gradle.projectsEvaluated {
             classpath = p.configurations.getByName(main.compileClasspathConfigurationName)
                 .incoming.artifactView { lenient = true }.files.files
         }
-        result.add([dir: p.projectDir.absolutePath,
+        result.add([dir: p.projectDir.absolutePath, entry: p.buildFile.isFile() ? p.buildFile.name : null,
                     sources: compile.source.files.findAll { it.name.endsWith('.java') }.collect { it.absolutePath }.sort(),
                     outputs: outputs, classpath: classpath.collect { it.absolutePath },
                     release: (compile.options.release.orNull ?: compile.sourceCompatibility)?.toString(),

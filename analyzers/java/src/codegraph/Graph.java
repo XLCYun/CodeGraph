@@ -7,6 +7,7 @@ final class Graph {
     final Path root;
     final Set<String> selection;
     private final Map<String, String> ids = new HashMap<>();
+    private final Set<String> declarations = new HashSet<>();
     private final Map<String, Map<String, Object>> objects = new LinkedHashMap<>();
     private final Set<Map<String, Object>> relations = new LinkedHashSet<>();
     private final Set<Map<String, Object>> issues = new LinkedHashSet<>();
@@ -18,18 +19,19 @@ final class Graph {
 
     boolean expanded(String file) { return selection.isEmpty() || selection.contains(file); }
 
-    String object(String key, String kind, String category, String name, String parent, String signature,
-                  String origin, Map<String, Object> declaration) {
+    record Symbol(String kind, String category, String name, String signature, String origin) {}
+
+    String object(String key, Symbol symbol, String parent, Map<String, Object> declaration) {
         String id = ids.computeIfAbsent(key, k -> String.valueOf(ids.size()));
         var obj = objects.computeIfAbsent(id, k -> {
             Map<String, Object> fields = new LinkedHashMap<>();
             fields.put("language", "java");
-            fields.put("category", category);
-            fields.put("kind", kind);
-            fields.put("name", name);
+            fields.put("category", symbol.category);
+            fields.put("kind", symbol.kind);
+            fields.put("name", symbol.name);
             if (parent != null) fields.put("parentId", parent);
-            if (signature != null) fields.put("signature", signature);
-            if (origin != null) fields.put("origin", origin);
+            if (symbol.signature != null) fields.put("signature", symbol.signature);
+            if (symbol.origin != null) fields.put("origin", symbol.origin);
             fields.put("declarations", new ArrayList<>());
             return fields;
         });
@@ -45,6 +47,7 @@ final class Graph {
         if (stub && !object.containsKey("extensions")) return;
         if (!stub && object.remove("extensions") != null) decls.clear();
         if (!decls.contains(declaration)) decls.add(declaration);
+        if (!stub) declarations.add((String)declaration.get("file"));
     }
 
     void edge(String from, String to, String kind, String semantic, Map<String,Object> site, String receiver) {
@@ -64,9 +67,13 @@ final class Graph {
             "site", site, "reason", reason, "message", "Java binding could not be established."));
     }
 
-    void incomplete(String dir, String file) {
-        issues.add(Map.of("project", Map.of("language","java", "root",dir, "projectFile",file),
-            "stage","model", "coverage","partial", "reason","missing_context",
+    void incomplete(SourceSet unit, String stage) {
+        var project = new LinkedHashMap<String, String>();
+        project.put("language", "java");
+        project.put("root", Main.relative(root, unit.dir));
+        if (unit.projectFile != null) project.put("projectFile", unit.projectFile);
+        issues.add(Map.of("project", project, "stage", stage,
+            "coverage", Collections.disjoint(unit.files, declarations) ? "none" : "partial", "reason", "missing_context",
             "message","Some Java compilation inputs were unavailable."));
     }
 

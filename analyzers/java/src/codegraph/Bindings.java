@@ -32,6 +32,32 @@ final class Bindings extends TreePathScanner<Void,String> {
         return null;
     }
 
+    // javac locates a constructor conflict at "new", and can choose an
+    // arbitrary overload after an argument failed to type-check. The name
+    // alone is therefore too small a range for checking recovered symbols.
+    private String callError(Element target, Tree call, Tree name, List<? extends ExpressionTree> args) {
+        if (ctx.ambiguous(target)) return "ambiguous";
+        for (var d : errors) {
+            if (d.getPosition() >= src.start(call) && d.getPosition() < src.end(name))
+                return d.getCode().contains("ambiguous") ? "ambiguous" : "unresolved";
+        }
+        for (var arg : args) {
+            TypeMirror type = ctx.trees.getTypeMirror(new TreePath(getCurrentPath(), arg));
+            if (type == null || type.getKind() == TypeKind.ERROR || error(arg) != null) return "unresolved";
+        }
+        return null;
+    }
+
+    private void call(String owner, Tree tree, Tree nameTree, String name, String receiver,
+                      List<? extends ExpressionTree> args) {
+        var site = src.site(nameTree, name);
+        Element target = element();
+        String reason = callError(target, tree, nameTree, args);
+        if (reason == null && target instanceof ExecutableElement)
+            graph.edge(owner, ctx.id(target), "call", null, site, receiver);
+        else graph.problem(owner, "call", site, reason == null ? "unresolved" : reason);
+    }
+
     private Tree raw(Tree type) {
         while (type instanceof AnnotatedTypeTree a) type = a.getUnderlyingType();
         return type instanceof ParameterizedTypeTree t ? t.getType() : type;
@@ -78,7 +104,7 @@ final class Bindings extends TreePathScanner<Void,String> {
         var declaration = src.marked(tree, src.start(tree), 1);
         if (declaration == null) return owner;
         return graph.object(src.file + ":" + src.start(tree) + ":" + kind,
-                            kind, category, null, owner, null, null, declaration);
+                            new Graph.Symbol(kind, category, null, null, null), owner, declaration);
     }
 
     @Override public Void visitLambdaExpression(LambdaExpressionTree tree, String owner) {
@@ -95,12 +121,7 @@ final class Bindings extends TreePathScanner<Void,String> {
         Tree identifier = raw(tree.getIdentifier());
         String name = identifier instanceof MemberSelectTree m ? m.getIdentifier().toString()
                                                                : identifier.toString();
-        var site = src.site(identifier, name);
-        Element target = element();
-        String reason = ctx.ambiguous(target) ? "ambiguous" : error(identifier);
-        if (reason == null && target instanceof ExecutableElement)
-            graph.edge(owner, ctx.id(target), "call", null, site, null);
-        else graph.problem(owner, "call", site, reason == null ? "unresolved" : reason);
+        call(owner, tree, identifier, name, null, tree.getArguments());
         scan(tree.getEnclosingExpression(), owner);
         scan(tree.getTypeArguments(), owner);
         if (tree.getIdentifier() instanceof ParameterizedTypeTree t) scan(t.getTypeArguments(), owner);
@@ -110,7 +131,39 @@ final class Bindings extends TreePathScanner<Void,String> {
     }
 
     @Override public Void visitImport(ImportTree tree, String owner) {
-        role.put(tree.getQualifiedIdentifier(), "code.imports");
+        Tree imported = tree.getQualifiedIdentifier();
+        if (tree.isStatic() && imported instanceof MemberSelectTree member) {
+            String name = member.getIdentifier().toString();
+            var path = new TreePath(getCurrentPath(), member);
+            var qualifier = new TreePath(path, member.getExpression());
+            if (ctx.trees.getElement(qualifier) instanceof TypeElement type &&
+                type.asType() instanceof DeclaredType declared && JavaAnalysis.valid(type)) {
+                if (name.equals("*")) {
+                    graph.edge(owner, ctx.id(type), "reference", "code.imports",
+                        src.site(member.getExpression(), type.getSimpleName().toString()), null);
+                    return null;
+                }
+                // A static import can denote a whole overload set. Resolve
+                // accessible static members against the compiler-bound owner.
+                String problem = error(member);
+                boolean found = false;
+                if (problem == null) {
+                    var scope = ctx.trees.getScope(getCurrentPath());
+                    for (var e : ctx.elements.getAllMembers(type)) {
+                        if (e.getSimpleName().contentEquals(name) && e.getModifiers().contains(Modifier.STATIC)
+                                && !ctx.ambiguous(e) && ctx.trees.isAccessible(scope, e, declared)) {
+                            graph.edge(owner, ctx.id(e), "reference", "code.imports", src.site(member, name), null);
+                            found = true;
+                        }
+                    }
+                }
+                if (!found) graph.problem(owner, "reference", src.site(member, name),
+                                          problem == null ? "unresolved" : problem);
+                scan(qualifier, owner);
+                return null;
+            }
+        }
+        role.put(imported, "code.imports");
         return super.visitImport(tree, owner);
     }
 
@@ -145,7 +198,8 @@ final class Bindings extends TreePathScanner<Void,String> {
 
     private String primitive(TypeKind kind) {
         String name = kind.name().toLowerCase(Locale.ROOT);
-        return graph.object("primitive:" + name, "primitive", "type", name, null, null, "implicit", null);
+        return graph.object("primitive:" + name, new Graph.Symbol("primitive", "type", name, null, "implicit"),
+                            null, null);
     }
 
     @Override public Void visitPrimitiveType(PrimitiveTypeTree tree, String owner) {
@@ -169,12 +223,7 @@ final class Bindings extends TreePathScanner<Void,String> {
             name = member.getIdentifier().toString();
             scan(expr, owner);
         } else name = select.toString();
-        var site = src.site(select, name);
-        Element target = element();
-        String reason = ctx.ambiguous(target) ? "ambiguous" : error(select);
-        if (reason == null && target instanceof ExecutableElement)
-            graph.edge(owner, ctx.id(target), "call", null, site, receiver);
-        else graph.problem(owner,"call",site,reason == null ? "unresolved" : reason);
+        call(owner, tree, select, name, receiver, tree.getArguments());
         scan(tree.getTypeArguments(), owner);
         scan(tree.getArguments(), owner);
         return null;
@@ -186,8 +235,9 @@ final class Bindings extends TreePathScanner<Void,String> {
         if (site == null) return;
         Element e = element();
         if (e instanceof PackageElement) return;
-        if (!JavaAnalysis.valid(e) || ctx.ambiguous(e) || error(tree) != null) {
-            graph.problem(owner, "reference", site, ctx.ambiguous(e) ? "ambiguous" : "unresolved");
+        String problem = ctx.ambiguous(e) ? "ambiguous" : error(tree);
+        if (!JavaAnalysis.valid(e) || problem != null) {
+            graph.problem(owner, "reference", site, problem == null ? "unresolved" : problem);
             return;
         }
         String semantic = role.get(tree);

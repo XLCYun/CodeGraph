@@ -60,13 +60,15 @@ bin/codegraph build ./trusted-project --trust-workspace --offline > graph.json
 
 通过 [Tooling API](https://docs.gradle.org/current/userguide/tooling_api.html) 的 [useInstallation](https://docs.gradle.org/current/javadoc/org/gradle/tooling/GradleConnector.html) 选择已有安装。项目指定的 `environment.gradleHome` 优先于 `GRADLE_HOME`。不调用项目 Wrapper，不自动安装 Gradle。加载模型时使用离线解析并关闭 Gradle 的工具链自动下载。[初始化脚本](../analyzers/java/model.gradle)在项目配置后读取各个 `main` 的 `JavaCompile` 源文件、编译路径和版本，将依赖的类目录或 JAR 对应到生产它们的项目。分析器不请求执行编译或测试任务。
 
+单个入口只在分析时配置 Gradle。发现嵌套的 Gradle 入口时，规划阶段也会加载父项目模型，以确认哪些目录是实际成员。这种情况下构建配置可能运行两次，两个阶段都检查本次授权。
+
 加载模型会运行设置脚本、插件和其他构建逻辑，可能写入缓存、启动 Gradle daemon，或执行项目自定义操作。离线选项不能阻止构建代码自行联网或访问本机文件。授权应覆盖整个工作区，不能只信任所选 Java 文件。首版面向标准 Java 插件的单构建与多项目构建，暂不承诺 Android 变体、复合构建、任意自定义任务或额外 source set。
 
 ## Java 语义
 
 - [JavacTask](https://docs.oracle.com/en/java/javase/21/docs/api/jdk.compiler/com/sun/source/util/JavacTask.html) 执行 parse 和 analyze，关闭注解处理和隐式编译，不生成应用的 class 文件。项目配置的语言版本通过 `--release` 约束 javac。仅配置源码版本时也用该版本限制标准库 API。未声明版本时使用本机 JDK 的默认版本。
 - [Trees](https://docs.oracle.com/en/java/javase/21/docs/api/jdk.compiler/com/sun/source/util/Trees.html) 取得引用目标和源码范围。[Elements.overrides](https://docs.oracle.com/en/java/javase/21/docs/api/java.compiler/javax/lang/model/util/Elements.html) 检查重写与实现。接口调用绑定到静态方法，另记实现关系。方法引用、调用、读取及写入分别建模。重载冲突保留问题，不按同名猜测。
-- 保留参数、局部变量和直接接收者。显式类型和 `var` 推断类型均可沿 `code.has_type` 查到声明。列按 UTF-16 码元计算。`--file` 保留直接目标及其父链，未选文件的源码目标带 `code.declaration_only`。
+- 保留参数、局部变量和直接接收者。显式类型和 `var` 推断类型均可沿 `code.has_type` 查到声明。列按 UTF-16 码元计算。遇到 [Java 的 Unicode 转义](https://docs.oracle.com/javase/specs/jls/se21/html/jls-3.html#jls-3.3) 时仍使用物理文件中的原始范围。`--file` 保留直接目标及其父链，未选文件的源码目标带 `code.declaration_only`。
 - 当前以 UTF-8 主源码和普通 classpath 为范围。暂不承诺 JPMS 模块路径、测试源码、完整泛型实例与数组类型对象、预览语法、反射及运行时注入。遇到语法错误或缺依赖时部分绑定可能无法取得，图中的调用数量不能当作实际运行次数。
 
 ## 打包和回归
@@ -79,6 +81,6 @@ CODEGRAPH_JAVA_BIN=bin python3 -m unittest discover -s tests -p test_java.py -v
 python3 tools/verify_mybatis.py ./mybatis-3-mybatis-3.5.19 --full
 ```
 
-测试依赖 Python 的 `jsonschema`。设置 `GRADLE_HOME` 后运行两个自建的 Gradle 样例。[Java CI](../.github/workflows/java.yml) 在六种主机上安装并运行语言包，Linux amd64 额外校验固定版本的 [MyBatis 3.5.19](https://github.com/mybatis/mybatis-3/tree/mybatis-3.5.19)。
+测试依赖 Python 的 `jsonschema`。设置 `GRADLE_HOME` 后运行自建的 Gradle 样例。[Java CI](../.github/workflows/java.yml) 在六种主机上安装并运行语言包，Linux amd64 额外校验固定版本的 [MyBatis 3.5.19](https://github.com/mybatis/mybatis-3/tree/mybatis-3.5.19)。
 
 MyBatis 使用空的本地 Maven 仓库，检查未下载依赖时仍然可信的静态关系。对单个文件和全部 386 个主源码文件核对同样的 7 处调用。全量图另查两组重载实现。例如 [DefaultSqlSession 第 154 行](https://github.com/mybatis/mybatis-3/blob/mybatis-3.5.19/src/main/java/org/apache/ibatis/session/defaults/DefaultSqlSession.java#L154) 必须指向 [Executor 第 42 行的四参数 query](https://github.com/mybatis/mybatis-3/blob/mybatis-3.5.19/src/main/java/org/apache/ibatis/executor/Executor.java#L42)，不能误连六参数版本或具体实现。

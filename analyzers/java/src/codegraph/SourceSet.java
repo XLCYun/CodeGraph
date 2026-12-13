@@ -10,6 +10,7 @@ final class SourceSet {
     final Set<String> files = new LinkedHashSet<>();
     final Set<Path> classpath = new LinkedHashSet<>();
     final Set<SourceSet> dependencies = new LinkedHashSet<>();
+    String projectFile;
     String release;
     boolean incomplete;
 

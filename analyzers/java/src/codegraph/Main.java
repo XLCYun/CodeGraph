@@ -23,6 +23,12 @@ public final class Main {
                    Map<String, String> callerEnvironment) {
         boolean gradle() { return !projectFile.equals("pom.xml"); }
 
+        Path environmentPath(Path dir) throws IOException {
+            Path path = gradle() ? setting("gradleHome", dir, System.getenv("GRADLE_HOME"))
+                : setting("localRepository", dir, Path.of(System.getProperty("user.home"), ".m2", "repository").toString());
+            return path != null && Files.exists(path) ? path.toRealPath() : path;
+        }
+
         Path setting(String key, Path dir, String fallback) {
             String value = environment == null ? fallback : environment.getOrDefault(key, fallback);
             if (value == null) return null;
@@ -79,7 +85,7 @@ public final class Main {
                 files.add(file);
             }
         }
-        if (request.projects != null) return plan(projects, dirs, root, files);
+        if (request.projects != null) return Planner.plan(projects, dirs, root, files, lib);
 
         Project p = request.project;
         Path dir = dirs.get(0);
@@ -92,88 +98,10 @@ public final class Main {
             if (!files.isEmpty() && Collections.disjoint(files, unit.files)) continue;
             covered.addAll(unit.files);
             if (!unit.files.isEmpty()) JavaAnalysis.analyze(unit, graph);
-            if (unit.incomplete) graph.incomplete(relative(root, unit.dir), p.projectFile);
+            if (unit.incomplete) graph.incomplete(unit, "model");
         }
         require(covered.containsAll(files), "invalid_request");
         return graph.output();
-    }
-
-    // Group Maven members by declared membership, not by directory ancestry.
-    // Gradle ownership is verified against the actual model during analysis;
-    // the planning pass never evaluates settings or project scripts.
-    private static Object plan(List<Project> projects, List<Path> dirs, Path root, Set<String> files)
-            throws Exception {
-        var members = new ArrayList<Set<Path>>();
-        var sources = new ArrayList<Set<String>>();
-        var unavailable = new HashSet<Integer>();
-        for (int i = 0; i < projects.size(); i++) {
-            Project p = projects.get(i);
-            Path dir = dirs.get(i);
-            var children = new HashSet<Path>();
-            var inputs = new HashSet<String>();
-            members.add(children);
-            sources.add(inputs);
-            if (p.gradle()) {
-                if (Files.exists(dir.resolve("settings.gradle")) || Files.exists(dir.resolve("settings.gradle.kts"))) {
-                    for (int j = 0; j < projects.size(); j++) {
-                        if (projects.get(j).projectFile.startsWith("build.gradle") &&
-                            !dirs.get(j).equals(dir) && dirs.get(j).startsWith(dir)) children.add(dirs.get(j));
-                    }
-                }
-                continue;
-            }
-            try {
-                for (SourceSet unit : Maven.load(root, dir, p)) {
-                    if (!unit.dir.equals(dir)) children.add(unit.dir);
-                    inputs.addAll(unit.files);
-                }
-            } catch (Failure e) {
-                if (!e.code.equals("analysis_failed")) throw e;
-                unavailable.add(i);
-            }
-        }
-        var entries = new ArrayList<Integer>();
-        for (int i = 0; i < projects.size(); i++) {
-            boolean member = false;
-            for (int j = 0; j < projects.size(); j++) {
-                if (i == j) continue;
-                var p = projects.get(i);
-                var other = projects.get(j);
-                if (dirs.get(i).equals(dirs.get(j))) {
-                    require(p.gradle() == other.gradle() && Objects.equals(p.environment, other.environment),
-                            "invalid_configuration");
-                    if (i > j) member = true;
-                } else if (p.gradle() == other.gradle() && members.get(j).contains(dirs.get(i))) {
-                    require(p.environment == null || p.environment.equals(other.environment), "invalid_configuration");
-                    member = true;
-                }
-            }
-            if (!member) entries.add(i);
-        }
-        var selections = new LinkedHashMap<Integer,List<String>>();
-        for (String file : files) {
-            int owner = -1;
-            for (int i : entries) {
-                boolean directory = projects.get(i).gradle() || unavailable.contains(i);
-                if (directory ? root.resolve(file).startsWith(dirs.get(i)) : sources.get(i).contains(file)) {
-                    if (owner < 0 || dirs.get(i).startsWith(dirs.get(owner))) owner = i;
-                    else require(dirs.get(owner).startsWith(dirs.get(i)), "invalid_request");
-                }
-            }
-            require(owner >= 0, "invalid_request");
-            selections.computeIfAbsent(owner, k -> new ArrayList<>()).add(file);
-        }
-        var jobs = new ArrayList<Map<String,Object>>();
-        for (int i : entries) {
-            if (!files.isEmpty() && !selections.containsKey(i)) continue;
-            Map<String,Object> job = new LinkedHashMap<>();
-            job.put("projectIndex", i);
-            if (!files.isEmpty()) job.put("files", selections.get(i));
-            if (unavailable.contains(i)) job.put("environmentUnavailable", true);
-            jobs.add(job);
-        }
-        require(!jobs.isEmpty(), "invalid_configuration");
-        return Map.of("protocol", 1, "jobs", jobs);
     }
 
     public static void main(String[] args) {

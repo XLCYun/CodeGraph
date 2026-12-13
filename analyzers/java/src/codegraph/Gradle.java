@@ -9,19 +9,20 @@ import org.gradle.tooling.model.GradleProject;
 
 /** Read the configured main Java compilation of each Gradle project. */
 final class Gradle {
-    private record Model(String dir, List<String> sources, List<String> outputs,
+    private record Model(String dir, String entry, List<String> sources, List<String> outputs,
                          List<String> classpath, String release, boolean incomplete) {}
 
     static List<SourceSet> load(Path root, Path dir, Main.Project project, Path lib) throws IOException {
-        Path home = project.setting("gradleHome", dir, System.getenv("GRADLE_HOME"));
+        Path home = project.environmentPath(dir);
         Main.require(home != null && Files.isDirectory(home.resolve("lib")), "analysis_failed");
         Path output = Files.createTempFile("codegraph-gradle-", ".json");
         var connector = GradleConnector.newConnector().forProjectDirectory(dir.toFile())
             .useInstallation(home.toFile());
         try (var connection = connector.connect()) {
-            connection.model(GradleProject.class).withArguments("--offline", "--no-configuration-cache",
+            var build = connection.model(GradleProject.class).withArguments("--offline", "--no-configuration-cache",
                     "-Porg.gradle.java.installations.auto-download=false", "-Pcodegraph.model=" + output,
                     "--init-script", lib.resolve("model.gradle").toString()).get();
+            Main.require(Files.isSameFile(dir, build.getProjectDirectory().toPath()), "analysis_failed");
             Model[] models = new Gson().fromJson(Files.readString(output), Model[].class);
             Main.require(models != null && models.length > 0, "analysis_failed");
             return sourceSets(root, models);
@@ -36,6 +37,7 @@ final class Gradle {
         var producers = new HashMap<Path, SourceSet>();
         for (Model model : models) {
             SourceSet unit = new SourceSet(Main.within(root, Path.of(model.dir)));
+            unit.projectFile = model.entry;
             unit.incomplete = model.incomplete;
             unit.release = model.release;
             for (String source : model.sources)

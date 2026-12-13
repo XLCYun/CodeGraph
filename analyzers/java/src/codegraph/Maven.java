@@ -26,8 +26,7 @@ final class Maven {
     private final Set<Path> visited = new HashSet<>();
 
     static List<SourceSet> load(Path root, Path dir, Main.Project project) throws Exception {
-        String fallback = Path.of(System.getProperty("user.home"), ".m2", "repository").toString();
-        Maven maven = new Maven(root, project.setting("localRepository", dir, fallback));
+        Maven maven = new Maven(root, project.environmentPath(dir));
         maven.read(dir);
         for (var entry : maven.modules.entrySet())
             maven.dependencies(entry.getKey(), entry.getValue(), false);
@@ -37,6 +36,7 @@ final class Maven {
     private void read(Path dir) throws Exception {
         Main.require(visited.add(dir), "invalid_configuration");
         SourceSet unit = new SourceSet(dir);
+        unit.projectFile = "pom.xml";
         var model = model(Main.within(root, dir.resolve("pom.xml")), unit);
         modules.put(unit, model);
         var coordinates = new Artifact(model.getGroupId(), model.getArtifactId(), model.getVersion());
