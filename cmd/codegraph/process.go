@@ -101,6 +101,8 @@ func invoke(ctx context.Context, path string, req any, timeout time.Duration, st
 // or environment values into either a CLI error or a coverage diagnostic.
 func childFailure(code string, req any) *contract.Failure {
 	switch code {
+	case "workspace_trust_required":
+		return trustRequired()
 	case "invalid_request":
 		return contract.Fail(code, "语言支持包拒绝请求，请检查文件选择和构建条件。")
 	case "invalid_configuration":

@@ -17,18 +17,19 @@ type Registry struct {
 }
 
 type Spec struct {
-	ID              string              `json:"id"`
-	Version         string              `json:"version"`
-	Languages       []string            `json:"languages"`
-	Markers         []string            `json:"markers"`
-	BuildSystems    map[string][]string `json:"buildSystems,omitempty"`
-	StopAt          string              `json:"stopAt,omitempty"`
-	SkipDirectories []string            `json:"skipDirectories,omitempty"`
-	SkipPrefixes    []string            `json:"skipPrefixes,omitempty"`
-	Suffixes        []string            `json:"suffixes"`
-	BinarySHA       string              `json:"binarySha256"`
-	ArchiveSHA      string              `json:"archiveSha256"`
-	Resources       map[string]string   `json:"resources,omitempty"`
+	ID               string              `json:"id"`
+	Version          string              `json:"version"`
+	Languages        []string            `json:"languages"`
+	Markers          []string            `json:"markers"`
+	TrustRequiredFor []string            `json:"trustRequiredFor,omitempty"`
+	BuildSystems     map[string][]string `json:"buildSystems,omitempty"`
+	StopAt           string              `json:"stopAt,omitempty"`
+	SkipDirectories  []string            `json:"skipDirectories,omitempty"`
+	SkipPrefixes     []string            `json:"skipPrefixes,omitempty"`
+	Suffixes         []string            `json:"suffixes"`
+	BinarySHA        string              `json:"binarySha256"`
+	ArchiveSHA       string              `json:"archiveSha256"`
+	Resources        map[string]string   `json:"resources,omitempty"`
 }
 
 func ParseRegistry(data []byte, target string) (Registry, error) {
@@ -46,6 +47,11 @@ func ParseRegistry(data []byte, target string) (Registry, error) {
 			return Registry{}, errors.New("duplicate pack or unknown stop marker")
 		}
 		ids[s.ID] = true
+		for _, marker := range s.TrustRequiredFor {
+			if !slices.Contains(s.Markers, marker) {
+				return Registry{}, errors.New("unknown workspace trust marker")
+			}
+		}
 		if !s.validResources() {
 			return Registry{}, errors.New("invalid analyzer resource manifest")
 		}

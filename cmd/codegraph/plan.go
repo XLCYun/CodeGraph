@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/XLCYun/CodeGraph/internal/contract"
@@ -97,7 +98,11 @@ func (g candidates) jobs(ctx context.Context, path string, timeout time.Duration
 			}
 			delete(remaining, file)
 		}
-		t := task{path: path, stage: "analysis", req: contract.Request{Protocol: contract.Protocol, ProjectRoot: g.input.ProjectRoot, Project: g.input.Projects[i], Files: job.Files}}
+		p := g.input.Projects[i]
+		t := task{path: path, stage: "analysis", req: contract.Request{
+			Protocol: contract.Protocol, ProjectRoot: g.input.ProjectRoot, Project: p, Files: job.Files,
+			TrustWorkspace: g.input.TrustWorkspace && slices.Contains(g.spec.TrustRequiredFor, p.ProjectFile),
+		}}
 		if job.EnvironmentUnavailable {
 			t.stage = "environment"
 			t.failure = contract.Fail("analysis_failed", "项目指定的分析环境不可用。")

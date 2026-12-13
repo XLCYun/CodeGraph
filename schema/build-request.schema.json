@@ -5,6 +5,10 @@
   "additionalProperties": false,
   "required": ["projectRoot"],
   "properties": {
+    "trustWorkspace": {
+      "type": "boolean", "default": false,
+      "description": "调用方已确认信任本次构建的工作区，允许加载项目构建脚本。"
+    },
     "projectRoot": {
       "$ref": "#/$defs/path",
       "description": "本次构建的源码根目录。相对路径以调用方工作目录为准。"

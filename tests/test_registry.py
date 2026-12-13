@@ -35,7 +35,8 @@ class RegistryTest(unittest.TestCase):
         with tarfile.open(archive, "w:gz") as tar:
             tar.add(cls.sample, arcname="codegraph-sample")
         cls.spec = {"id": "sample", "languages": ["sample"], "version": "2.0.0",
-                    "markers": ["sample.project"], "suffixes": [".sample"],
+                    "markers": ["sample.project", "active.project"],
+                    "trustRequiredFor": ["active.project"], "suffixes": [".sample"],
                     "binarySha256": hashlib.sha256(cls.sample.read_bytes()).hexdigest(),
                     "archiveSha256": hashlib.sha256(archive.read_bytes()).hexdigest()}
         cls.registry["packs"].append(cls.spec)
@@ -99,6 +100,17 @@ class RegistryTest(unittest.TestCase):
         name = "build-error" if status else "codegraph"
         Draft202012Validator(read(f"schema/{name}.schema.json")).validate(data)
         return data
+
+    def test_workspace_trust_is_per_invocation_and_precedes_installation(self):
+        self.marker.rename(self.marker.with_name("active.project"))
+        self.cached.unlink()
+        self.assertEqual(self.build("--file", "app/run.go")["issues"], [])
+        for flags, code, status in [((), "workspace_trust_required", 2),
+                                    (("--trust-workspace", "--file", "nested/run.sample"), "analysis_failed", 1),
+                                    ((), "workspace_trust_required", 2)]:
+            self.assertEqual(self.build(*flags, status=status)["code"], code)
+        (self.project / "codegraph.json").write_text('{"trustWorkspace":true}')
+        self.assertEqual(self.build(status=2)["code"], "invalid_configuration")
 
     def test_mixed_discovery_and_local_ids(self):
         self.add_project("another")

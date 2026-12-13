@@ -39,10 +39,11 @@ func (p Project) Scope() *Project {
 }
 
 type Request struct {
-	Protocol    int      `json:"protocol"`
-	ProjectRoot string   `json:"projectRoot"`
-	Project     Project  `json:"project"`
-	Files       FileList `json:"files,omitempty"`
+	TrustWorkspace bool     `json:"trustWorkspace,omitempty"`
+	Protocol       int      `json:"protocol"`
+	ProjectRoot    string   `json:"projectRoot"`
+	Project        Project  `json:"project"`
+	Files          FileList `json:"files,omitempty"`
 }
 
 // Absence means an unrestricted build. A supplied null or empty list must
@@ -71,7 +72,7 @@ func Fail(code, message string) *Failure { return &Failure{code, message} }
 func (err *Failure) Exit() {
 	_ = json.NewEncoder(os.Stderr).Encode(err)
 	switch err.Code {
-	case "invalid_request", "unreadable_root", "invalid_configuration":
+	case "invalid_request", "unreadable_root", "invalid_configuration", "workspace_trust_required":
 		os.Exit(2)
 	default:
 		os.Exit(1)

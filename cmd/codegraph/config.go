@@ -109,6 +109,24 @@ func configure(o options, registry pack.Registry) ([]candidates, *contract.Failu
 	var selected []candidates
 	for _, g := range groups {
 		if len(g.input.Projects) > 0 && (o.files == nil || len(g.input.Files) > 0) {
+			// Gate all selected packs before resolving or launching any of them.
+			if g.input.Files != nil && len(g.spec.TrustRequiredFor) > 0 {
+				g.input.Projects = slices.DeleteFunc(g.input.Projects, func(p contract.Project) bool {
+					return slices.Contains(g.spec.TrustRequiredFor, p.ProjectFile) &&
+						!includesFile(p.Root, g.input.Files)
+				})
+				if len(g.input.Projects) == 0 {
+					return nil, contract.Fail("invalid_request", "指定文件不在所选项目内。")
+				}
+			}
+			for _, p := range g.input.Projects {
+				if slices.Contains(g.spec.TrustRequiredFor, p.ProjectFile) {
+					if !o.trustWorkspace {
+						return nil, trustRequired()
+					}
+					g.input.TrustWorkspace = true
+				}
+			}
 			selected = append(selected, g)
 		}
 	}
@@ -116,6 +134,21 @@ func configure(o options, registry pack.Registry) ([]candidates, *contract.Failu
 		return nil, contract.Fail("analysis_failed", "未发现已注册语言的项目入口。")
 	}
 	return selected, nil
+}
+
+// A request for a file in a sibling tree must not require permission to
+// evaluate scripts there. The planner still checks the actual source set.
+func includesFile(root string, files []string) bool {
+	for _, file := range files {
+		if root == "." || strings.HasPrefix(file, root+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+func trustRequired() *contract.Failure {
+	return contract.Fail("workspace_trust_required", "加载项目可能执行构建脚本。请先确认信任此工作区，再传入 --trust-workspace。")
 }
 
 // Collapse equivalent spellings before installation, even when the planner
@@ -134,11 +167,15 @@ func (g *candidates) addConfigured(p contract.Project) {
 var errEntry = errors.New("invalid project entry")
 
 func (g candidates) entry(p contract.Project) (string, error) {
+	var selected string
 	for _, marker := range g.spec.Markers {
 		if p.ProjectFile != "" && p.ProjectFile != marker {
 			continue
 		}
 		if p.BuildSystem != "" && !slices.Contains(g.spec.BuildSystems[p.BuildSystem], marker) {
+			continue
+		}
+		if selected != "" && g.sameSystem(selected, marker) {
 			continue
 		}
 		path := filepath.Join(g.input.ProjectRoot, p.Root, marker)
@@ -154,9 +191,25 @@ func (g candidates) entry(p contract.Project) (string, error) {
 		if fi, err := os.Stat(path); err != nil || !fi.Mode().IsRegular() {
 			return "", errEntry
 		}
-		return marker, nil
+		if selected != "" {
+			return "", errEntry
+		}
+		selected = marker
+		if len(g.spec.BuildSystems) < 2 || p.BuildSystem != "" {
+			break
+		}
 	}
-	return "", nil
+	return selected, nil
+}
+
+// Marker priority only disambiguates entry files of the same build system.
+func (g candidates) sameSystem(first, second string) bool {
+	for _, names := range g.spec.BuildSystems {
+		if slices.Contains(names, first) && slices.Contains(names, second) {
+			return true
+		}
+	}
+	return false
 }
 
 // A stop marker affects only its pack. Other languages can have projects

@@ -12,14 +12,15 @@ import (
 	"github.com/XLCYun/CodeGraph/internal/contract"
 )
 
-const usage = "Usage: codegraph build <projectRoot> [--config <file>] [--file <path>]... [--offline] [--timeout <duration>]"
+const usage = "Usage: codegraph build <projectRoot> [--config <file>] [--file <path>]... [--offline] [--trust-workspace] [--timeout <duration>]"
 const defaultTimeout = 15 * time.Minute
 
 type options struct {
-	root, config string
-	files        []string
-	offline      bool
-	timeout      time.Duration
+	root, config   string
+	files          []string
+	offline        bool
+	trustWorkspace bool
+	timeout        time.Duration
 }
 
 func parse(args []string) (options, *contract.Failure) {
@@ -34,6 +35,8 @@ func parse(args []string) (options, *contract.Failure) {
 		switch {
 		case arg == "--offline":
 			o.offline = true
+		case arg == "--trust-workspace":
+			o.trustWorkspace = true
 		case flag == "--timeout" || flag == "--config" || flag == "--file":
 			if !inline {
 				i++

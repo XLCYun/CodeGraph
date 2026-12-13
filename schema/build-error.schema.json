@@ -9,6 +9,7 @@
     "code": {
       "enum": [
         "invalid_request",
+        "workspace_trust_required",
         "unreadable_root",
         "invalid_configuration",
         "analysis_failed",
