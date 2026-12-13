@@ -90,7 +90,7 @@ func TestRejectBadResults(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv("CODEGRAPH_TEST_RESPONSE", body)
 			var out bytes.Buffer
-			failure := build(context.Background(), exe, []contract.Request{req}, defaultTimeout, &out)
+			failure := runFixture(exe, []contract.Request{req}, &out)
 			if name == "valid" || name == "forward" {
 				var data contract.Graph
 				if failure != nil || json.Unmarshal(out.Bytes(), &data) != nil || data.Objects["x"] == nil || *data.Objects["x"].Name != "a" {
@@ -135,7 +135,7 @@ func TestRejectOutOfScopeResults(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv("CODEGRAPH_TEST_RESPONSE", body)
 			var out bytes.Buffer
-			err := build(context.Background(), exe, []contract.Request{req}, defaultTimeout, &out)
+			err := runFixture(exe, []contract.Request{req}, &out)
 			if err == nil || err.Code != "invalid_graph" || out.Len() != 0 {
 				t.Fatal("unexpected result outside the requested files", err)
 			}
@@ -155,7 +155,7 @@ func TestRejectCrossProjectReferenceBeforeDelivery(t *testing.T) {
 		{Protocol: 1, ProjectRoot: root, Project: contract.Project{Root: "second"}},
 	}
 	var out bytes.Buffer
-	failure := build(context.Background(), exe, requests, defaultTimeout, &out)
+	failure := runFixture(exe, requests, &out)
 	if failure == nil || failure.Code != "invalid_graph" || out.Len() != 0 {
 		t.Fatalf("failure=%v, stdout=%d bytes", failure, out.Len())
 	}
@@ -168,8 +168,16 @@ func TestLargeAnalyzerResponse(t *testing.T) {
 	}
 	t.Setenv("CODEGRAPH_TEST_RESPONSE", "large")
 	root := t.TempDir()
-	failure := build(context.Background(), exe, []contract.Request{{Protocol: contract.Protocol, ProjectRoot: root}}, defaultTimeout, io.Discard)
+	failure := runFixture(exe, []contract.Request{{Protocol: contract.Protocol, ProjectRoot: root}}, io.Discard)
 	if failure != nil {
 		t.Fatalf("valid response over 64 MiB was rejected: %v", failure)
 	}
+}
+
+func runFixture(exe string, requests []contract.Request, out io.Writer) *contract.Failure {
+	var tasks []task
+	for _, req := range requests {
+		tasks = append(tasks, task{path: exe, req: req, stage: "analysis"})
+	}
+	return build(context.Background(), tasks, defaultTimeout, out)
 }

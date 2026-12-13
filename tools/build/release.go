@@ -13,7 +13,6 @@ import (
 	"strings"
 
 	"github.com/XLCYun/CodeGraph/internal/contract"
-	"github.com/XLCYun/CodeGraph/internal/pack"
 )
 
 const releaseGo = "go1.27.5"
@@ -28,8 +27,9 @@ func output(name string, args ...string) string {
 
 func notices() []byte {
 	licenses := map[string]string{"Go " + releaseGo: runtime.GOROOT()}
-	modules := output("go", "list", "-mod=readonly", "-modfile=tools/release.mod", "-deps", "-f",
-		"{{if and .Module (not .Module.Main)}}{{.Module.Path}}@{{.Module.Version}}\t{{.Module.Dir}}{{end}}", "./cmd/...")
+	format := "{{if and .Module (not .Module.Main) (not .Module.Replace)}}{{.Module.Path}}@{{.Module.Version}}\t{{.Module.Dir}}{{end}}"
+	modules := output("go", "list", "-mod=readonly", "-deps", "-f", format, "./cmd/...") + "\n" +
+		output("go", "-C", "analyzers/go", "list", "-mod=readonly", "-modfile=release.mod", "-deps", "-f", format, "./cmd/...")
 	for _, line := range strings.Split(modules, "\n") {
 		if name, dir, ok := strings.Cut(line, "\t"); ok {
 			licenses[name] = dir
@@ -53,7 +53,7 @@ func buildRelease() {
 	if runtime.Version() != releaseGo || output("go", "env", "GOVERSION") != releaseGo {
 		log.Fatalf("release builds require %s in PATH", releaseGo)
 	}
-	s := pack.Go
+	s := goSpec()
 	tag := "analyzer-" + s.ID + "-v" + s.Version
 	dir := filepath.Join("dist", tag)
 	var assets []asset
@@ -63,14 +63,21 @@ func buildRelease() {
 			t := target{osname, arch}
 			bin := filepath.Join("bin", tag, osname+"_"+arch)
 			fmt.Println("Building", osname, arch)
-			for _, a := range t.pair(bin, dir, true) {
+			must(os.MkdirAll(bin, 0755))
+			must(os.MkdirAll(dir, 0755))
+			analyzer, reg := t.analyzer(bin, dir, true)
+			writeAsset(dir, "registry_"+t.platform()+".json", reg, &sums)
+			entry, exe := t.cli(bin, reg)
+			name := strings.Replace(analyzer.Name, "codegraph-"+s.ID+"_", "codegraph_", 1)
+			cli := t.archive(dir, "cli", name, entry, exe)
+			for _, a := range []asset{analyzer, cli} {
 				assets = append(assets, a)
 				fmt.Fprintf(&sums, "%s  %s\n", a.SHA256, a.Name)
 			}
 		}
 	}
 	manifest := map[string]any{
-		"id": s.ID, "version": s.Version, "languages": []string{"go"},
+		"id": s.ID, "version": s.Version, "languages": s.Languages,
 		"protocolMajor": contract.Protocol, "graphVersion": 1, "configurationVersions": []int{1},
 		"builtWith": releaseGo, "sourceCommit": output("git", "rev-parse", "HEAD"), "assets": assets,
 	}

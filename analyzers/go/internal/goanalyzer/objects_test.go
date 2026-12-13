@@ -6,8 +6,8 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/XLCYun/CodeGraph/analyzers/go/internal/goanalyzer"
 	"github.com/XLCYun/CodeGraph/internal/contract"
-	"github.com/XLCYun/CodeGraph/internal/goanalyzer"
 )
 
 func objectGraph(t *testing.T, sources map[string]string, files ...string) *contract.Graph {

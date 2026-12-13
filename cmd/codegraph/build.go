@@ -19,7 +19,7 @@ func storageFailure() *contract.Failure {
 	return contract.Fail("analysis_failed", "无法暂存或交付分析结果，请检查临时目录和可用空间。")
 }
 
-func build(ctx context.Context, path string, requests []contract.Request, timeout time.Duration, out io.Writer) *contract.Failure {
+func build(ctx context.Context, tasks []task, timeout time.Duration, out io.Writer) *contract.Failure {
 	file, err := os.CreateTemp("", "codegraph-result-*")
 	if err != nil {
 		return storageFailure()
@@ -27,7 +27,7 @@ func build(ctx context.Context, path string, requests []contract.Request, timeou
 	defer os.Remove(file.Name())
 	defer file.Close()
 	var merged *contract.Spool
-	if len(requests) > 1 {
+	if len(tasks) > 1 {
 		merged, err = contract.NewSpool()
 		if err != nil {
 			return storageFailure()
@@ -35,18 +35,16 @@ func build(ctx context.Context, path string, requests []contract.Request, timeou
 		defer merged.Close()
 	}
 	success := 0
-	for i, req := range requests {
-		stage := "environment"
-		failure := resolveEnvironment(req)
+	for i, t := range tasks {
+		req, failure := t.req, t.failure
 		if failure == nil {
-			stage = "analysis"
 			if err := file.Truncate(0); err != nil {
 				return storageFailure()
 			}
 			if _, err := file.Seek(0, io.SeekStart); err != nil {
 				return storageFailure()
 			}
-			failure = analyze(ctx, path, req, timeout, file)
+			failure = invoke(ctx, t.path, req, timeout, file)
 		}
 		if failure != nil {
 			// Only a failed load can be isolated. Once validation or delivery
@@ -55,7 +53,7 @@ func build(ctx context.Context, path string, requests []contract.Request, timeou
 				return failure
 			}
 			if err := merged.Issue(&contract.Issue{
-				Project: req.Project.Scope(), Stage: stage, Coverage: "none",
+				Project: req.Project.Scope(), Stage: t.stage, Coverage: "none",
 				Reason: "missing_context", Message: failure.Message,
 			}); err != nil {
 				return storageFailure()

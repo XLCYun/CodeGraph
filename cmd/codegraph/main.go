@@ -84,18 +84,22 @@ func main() {
 	if err != nil {
 		err.Exit()
 	}
-	requests, err := configure(o)
+	reg, err := registry()
+	if err != nil {
+		err.Exit()
+	}
+	groups, err := configure(o, reg)
 	if err != nil {
 		err.Exit()
 	}
 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	path, err := analyzer(ctx, requests[0].Project.Language, o.offline)
+	tasks, err := plan(ctx, groups, o)
 	if err != nil {
 		err.Exit()
 	}
-	if err := build(ctx, path, requests, o.timeout, os.Stdout); err != nil {
+	if err := build(ctx, tasks, o.timeout, os.Stdout); err != nil {
 		err.Exit()
 	}
 }

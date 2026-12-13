@@ -4,8 +4,8 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/XLCYun/CodeGraph/analyzers/go/internal/goproject"
 	"github.com/XLCYun/CodeGraph/internal/contract"
-	"github.com/XLCYun/CodeGraph/internal/goproject"
 	"golang.org/x/mod/modfile"
 	"golang.org/x/tools/go/packages"
 )

@@ -102,7 +102,7 @@ workspace/                  ← projectRoot
 | 确认静态绑定 | [`go/types`](https://pkg.go.dev/go/types#Info) | `types.Config` 使用包所在模块的语言版本、目标架构的类型大小及 SDK 解析好的导入表。每个导入方复用同一个 `*types.Package`。项目包检查函数体，外部依赖只检查声明。 |
 | 输出图 | Go 适配器 + 公共核心 | 项目包完成绑定后将三类记录分别写入临时文件，释放用完的语法树和 `TypesInfo`。CLI 分批校验并在多项目合并时重映射所有 ID。 |
 
-[加载流程](../../internal/goanalyzer/load.go)使用 [逐包类型检查](../../internal/goanalyzer/check.go)，不需要同时持有整个工作区的 AST 和图。保留跨包共享的类型、符号和对象 ID。导入关系只取自该包的 `Imports` 表。无法证明的调用仍需记录缺口。
+[加载流程](../../analyzers/go/internal/goanalyzer/load.go)使用 [逐包类型检查](../../analyzers/go/internal/goanalyzer/check.go)，不需要同时持有整个工作区的 AST 和图。保留跨包共享的类型、符号和对象 ID。导入关系只取自该包的 `Imports` 表。无法证明的调用仍需记录缺口。
 
 例如 `app` 与 `storage` 要分别传入 `./app/...` 和 `./storage/...`。仅跑工作区根的 `./...` 会遗漏嵌套模块。依赖提供类型信息，入图范围外的已确认对象按需登记为 `external`。不同加载批次的 `types.Object` 和 `types.Type` 不可混用，不能按名称或路径拼接类型身份。
 

@@ -742,7 +742,8 @@ func Run(stores []Store) {
             ["go", "env", "GOHOSTOS", "GOHOSTARCH", "GOCACHE"], text=True
         ).splitlines()
         platform = f"{goos}_{arch}"
-        asset = f"codegraph-go_0.1.0-rc.1_{platform}" + (".zip" if EXE else ".tar.gz")
+        version = read("analyzers/go/pack.json")["version"]
+        asset = f"codegraph-go_{version}_{platform}" + (".zip" if EXE else ".tar.gz")
         archive = Path(os.environ.get("CODEGRAPH_DIST", ROOT / "dist")) / asset
         name = "codegraph-go" + EXE
         if EXE:
@@ -754,7 +755,7 @@ func Run(stores []Store) {
         self.assertEqual(payload, (self.bin / name).read_bytes())
         home = self.root / "cache-home"
         cache = home / "Library/Caches" if sys.platform == "darwin" else home
-        program = (cache / "codegraph/analyzers/go/0.1.0-rc.1" / platform
+        program = (cache / "codegraph/analyzers/go" / version / platform
                    / hashlib.sha256(payload).hexdigest() / name)
         program.parent.mkdir(parents=True)
         program.write_bytes(payload)

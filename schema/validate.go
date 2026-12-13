@@ -14,7 +14,7 @@ import (
 	js "github.com/santhosh-tekuri/jsonschema/v6"
 )
 
-//go:embed *.schema.json
+//go:embed *.schema.json protocol/*.schema.json
 var files embed.FS
 
 // Decode checks wire data before converting it to a Go struct. In particular,

@@ -119,6 +119,19 @@ def main():
     platforms = [o + "_" + a for o in ("darwin", "linux", "windows") for a in ("amd64", "arm64")]
     require(len(assets) == 12 and set(matrix) == {(p, r) for p in platforms for r in ("cli", "analyzer")},
             "expected six complete pairs")
+    # RC1 predates the planner. Every new pair carries the CLI's trusted
+    # host registry as a separately checksummed artifact.
+    if version != "0.1.0-rc.1":
+        for host in platforms:
+            registry = json.loads(fetch(f"registry_{host}.json"))
+            require(registry["platform"] == host and registry["protocol"] == 1,
+                    "registry does not match target")
+            spec, = registry["packs"]
+            pack = matrix[host, "analyzer"]
+            require(spec["id"] == manifest["id"] and spec["version"] == version
+                    and spec["languages"] == manifest["languages"]
+                    and spec["archiveSha256"] == pack["sha256"]
+                    and spec["binarySha256"] == pack["binarySha256"], "unmatched registry")
     if not args.public:
         for asset in assets:
             binary(asset, fetch(asset["name"]))

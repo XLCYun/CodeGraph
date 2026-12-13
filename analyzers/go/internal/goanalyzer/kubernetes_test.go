@@ -11,8 +11,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/XLCYun/CodeGraph/analyzers/go/internal/goanalyzer"
 	"github.com/XLCYun/CodeGraph/internal/contract"
-	"github.com/XLCYun/CodeGraph/internal/goanalyzer"
 	"github.com/XLCYun/CodeGraph/schema"
 )
 
@@ -134,7 +134,7 @@ func TestKubernetesSelectedFile(t *testing.T) {
 
 func checkKubernetesGraph(t *testing.T, req contract.Request, g *contract.Graph) (*contract.Graph, []byte) {
 	t.Helper()
-	raw, err := os.ReadFile("../../proposals/go-analyzer/kubernetes.calls.json")
+	raw, err := os.ReadFile("../../../../proposals/go-analyzer/kubernetes.calls.json")
 	if err != nil {
 		t.Fatal(err)
 	}

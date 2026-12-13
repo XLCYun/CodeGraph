@@ -1,9 +1,12 @@
-package main
+package goproject
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/XLCYun/CodeGraph/internal/contract"
 )
 
 func TestConfigureEnvironmentIdentity(t *testing.T) {
@@ -57,7 +60,7 @@ func TestConfigureEnvironmentIdentity(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(root, "codegraph.json"), []byte(config), 0600); err != nil {
 				t.Fatal(err)
 			}
-			reqs, failure := configure(options{root: root})
+			reqs, failure := planConfig(t, root, nil)
 			if tc.conflict {
 				if failure == nil || failure.Code != "invalid_configuration" {
 					t.Fatalf("expected an environment conflict, got %v", failure)
@@ -67,7 +70,7 @@ func TestConfigureEnvironmentIdentity(t *testing.T) {
 			if failure != nil || len(reqs) != 1 {
 				t.Fatalf("expected one entry, got %d, %v", len(reqs), failure)
 			}
-			if failure := resolveEnvironment(reqs[0]); failure != nil {
+			if failure := ResolveEnvironment(&reqs[0]); failure != nil {
 				t.Fatal(failure)
 			}
 		})
@@ -96,15 +99,45 @@ func TestUnavailableEnvironmentStaysLocalToItsProject(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	reqs, failure := configure(options{root: root})
+	reqs, failure := planConfig(t, root, nil)
 	if failure != nil || len(reqs) != 2 {
 		t.Fatalf("expected two entries, got %d, %v", len(reqs), failure)
 	}
-	if failure = resolveEnvironment(reqs[0]); failure == nil || failure.Code != "analysis_failed" {
+	if failure = ResolveEnvironment(&reqs[0]); failure == nil || failure.Code != "analysis_failed" {
 		t.Fatalf("expected a project environment failure, got %v", failure)
 	}
-	reqs, failure = configure(options{root: root, files: []string{"lib/code.go"}})
+	reqs, failure = planConfig(t, root, []string{"lib/code.go"})
 	if failure != nil || len(reqs) != 1 || reqs[0].Project.Root != "lib" {
 		t.Fatalf("expected only the selected project, got %v, %v", reqs, failure)
 	}
+}
+
+func planConfig(t *testing.T, root string, files []string) ([]contract.Request, *contract.Failure) {
+	t.Helper()
+	root, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(root, "codegraph.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := contract.PlanRequest{Protocol: 1, Operation: "plan", ProjectRoot: root, Files: files}
+	if err := json.Unmarshal(data, &input); err != nil {
+		t.Fatal(err)
+	}
+	for i := range input.Projects {
+		p := &input.Projects[i]
+		p.Language = "go"
+		p.ProjectFile = "go.mod"
+		if p.Root == "." {
+			p.ProjectFile = "go.work"
+		}
+	}
+	plan, failure := Plan(input)
+	var requests []contract.Request
+	for _, job := range plan.Jobs {
+		requests = append(requests, contract.Request{ProjectRoot: root, Project: input.Projects[job.ProjectIndex], Files: job.Files})
+	}
+	return requests, failure
 }

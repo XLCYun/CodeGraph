@@ -2,21 +2,30 @@ name: Go SDK and Kubernetes regression
 
 on:
   push:
-    branches: [codex/golang, codex/rebuild, main]
+    branches: ['codex/**', main]
     paths:
       - '.github/workflows/go-kubernetes.yml'
-      - 'internal/goanalyzer/**'
-      - 'internal/goproject/**'
+      - 'analyzers/go/**'
+      - 'cmd/codegraph/**'
+      - 'internal/pack/**'
       - 'internal/contract/**'
       - 'schema/**'
-      - 'tools/release.*'
+      - 'tools/build/**'
+      - 'tools/verify_release.py'
+      - 'go.mod'
+      - 'go.sum'
       - 'proposals/go-analyzer/kubernetes.calls.json'
   pull_request:
     branches: [codex/rebuild, main]
     paths:
       - '**/*.go'
+      - 'analyzers/go/**'
+      - '.github/workflows/go-kubernetes.yml'
       - 'schema/**'
-      - 'tools/release.*'
+      - 'tools/build/**'
+      - 'tools/verify_release.py'
+      - 'go.mod'
+      - 'go.sum'
       - 'proposals/go-analyzer/kubernetes.calls.json'
   workflow_dispatch:
 
@@ -38,7 +47,7 @@ jobs:
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version: '1.27.5'
-          cache-dependency-path: tools/release.sum
+          cache-dependency-path: analyzers/go/release.sum
       - name: Verify and unpack the fixed Kubernetes snapshot
         run: |
           curl -fsSL --retry 3 -o "$RUNNER_TEMP/kube.tar.gz" \
@@ -50,15 +59,15 @@ jobs:
           tar -xzf "$RUNNER_TEMP/kube.tar.gz" --strip-components=1 -C "$CODEGRAPH_KUBERNETES_ROOT"
       - name: Compile the release frontend once and check project SDK 1.27.5
         run: |
-          go test -modfile=tools/release.mod -c -o "$RUNNER_TEMP/kube.test" ./internal/goanalyzer
-          cd internal/goanalyzer
+          go -C analyzers/go test -modfile=release.mod -c -o "$RUNNER_TEMP/kube.test" ./internal/goanalyzer
+          cd analyzers/go/internal/goanalyzer
           "$RUNNER_TEMP/kube.test" -test.v -test.run '^TestKubernetes'
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version: '1.26.12'
           cache: false
       - name: Check project SDK 1.26.12
-        working-directory: internal/goanalyzer
+        working-directory: analyzers/go/internal/goanalyzer
         run: |
           "$RUNNER_TEMP/kube.test" -test.v -test.run '^TestKubernetes'
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
@@ -66,6 +75,29 @@ jobs:
           go-version: '1.23.8'
           cache: false
       - name: Check project SDK 1.23.8
-        working-directory: internal/goanalyzer
+        working-directory: analyzers/go/internal/goanalyzer
         run: |
           "$RUNNER_TEMP/kube.test" -test.v -test.run '^TestKubernetes'
+
+  package:
+    name: Check release archives without publishing
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      GOTOOLCHAIN: local
+      GOWORK: 'off'
+      CGO_ENABLED: '0'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: '1.27.5'
+          cache-dependency-path: |
+            go.sum
+            analyzers/go/release.sum
+      - name: Package CLI and analyzer for all six hosts
+        run: |
+          go run ./tools/build -release
+          python3 tools/verify_release.py dist/analyzer-go-v*/SHA256SUMS

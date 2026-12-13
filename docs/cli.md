@@ -80,6 +80,8 @@ bin/codegraph build ./demo --file run.go --file=save.go --offline > review-both.
 
 ## 子进程协议 v1
 
+CLI 从构建时嵌入的[平台注册清单](../schema/protocol/registry.schema.json)发现候选项目。按文件构图时，只安装和启动与选定文件匹配的包。每个包先处理一次 `operation: "plan"` 请求，再按计划启动一个或多个分析进程。完整输入输出及混合项目的错误隔离见[语言支持包接入协议](analyzer-protocol.md)。
+
 一个分析器进程只处理一次请求。stdin 为一份 UTF-8 JSON，以 EOF 结束。下面是单个 Go 模块的内部请求。`projectRoot` 为规范化的绝对路径，`project.root` 相对它解析。项目字段来自公共核心已验证的配置或自动发现的入口。
 
 ```json
@@ -91,9 +93,9 @@ bin/codegraph build ./demo --file run.go --file=save.go --offline > review-both.
 }
 ```
 
-`files` 可省略，提供时必须为非空列表。CLI 按入口分组后发送，各组路径仍然相对共同的 `projectRoot`。CLI 校验图时拒绝未选文件中的引用点、问题位置及没有声明标记的范围外源码对象。
+`files` 可省略，提供时必须为非空列表。支持包确定文件归属，CLI 校验计划后按入口分组发送，各组路径仍然相对共同的 `projectRoot`。CLI 校验图时拒绝未选文件中的引用点、问题位置及没有声明标记的范围外源码对象。
 
-成功时，子进程以 0 退出，stdout 为一份满足 v1 Schema 的图，路径相对 `projectRoot`。协议主版本由分析器检查。失败时非零退出，stderr 输出 `BuildError`。主程序不直接透传未经验证的日志、绝对路径或环境变量。普通源码错误尽量记在图的 `issues`。单项目直接交付校验过的图，多项目在各自的 ID 范围内校验，合并时保持引用的一一对应。
+分析成功时，子进程以 0 退出，stdout 为一份满足 v1 Schema 的图，路径相对 `projectRoot`。协议主版本由分析器检查。失败时非零退出，stderr 输出 `BuildError`。主程序不直接透传未经验证的日志、绝对路径或环境变量。普通源码错误尽量记在图的 `issues`。单项目直接交付校验过的图，多项目在各自的 ID 范围内校验，合并时保持引用的一一对应。
 
 ## 缺少语言支持包时
 
@@ -102,9 +104,9 @@ bin/codegraph build ./demo --file run.go --file=save.go --offline > review-both.
 运行 `go run ./tools/build` 会在 `bin/` 写入两个程序，在 `dist/` 写入当前主机的语言包，并将支持包和可执行文件的 SHA-256 固定到 CLI 中。直接单独编译主程序会缺少校验数据。本地开发请使用同一次构建的两个文件。预发布版 CLI 锁定了对应平台的线上制品。
 
 1. CLI 先校验同目录的程序，再查看用户缓存中的 `codegraph/analyzers/go/0.1.0-rc.1/<os>_<arch>/<binary-sha256>/`。本地文件被篡改时拒绝启动。
-2. 两处都没有时，默认从 [GitHub Releases](https://github.com/XLCYun/CodeGraph/releases) 的精确标签 `analyzer-go-v0.1.0-rc.1` 获取主机对应的制品。`--offline` 跳过下载并返回 `analysis_failed`。仓库配置不能更改下载地址。下载超时 1 分钟。
+2. 两处都没有时，默认从 [GitHub Releases](https://github.com/XLCYun/CodeGraph/releases) 的精确标签 `analyzer-<id>-v<version>` 获取主机对应的制品。当前开发版使用尚未发布的 `0.1.0-rc.2`，本地请配套构建。`--offline` 跳过下载并返回 `analysis_failed`。仓库配置不能更改下载地址。下载超时 1 分钟。
 3. 校验压缩包摘要、唯一的普通文件及其名称、程序摘要。压缩包限 64 MiB，程序限 128 MiB。校验通过后原子写入缓存，再启动。下载、校验或安装失败时保留原包。本机测试用模拟 HTTP 响应覆盖损坏归档。公开下载的复核方式见[分发文档](../proposals/go-analyzer/distribution.md)。
 
 ## 交付顺序
 
-[四文件对照测试](../examples/cross-file.md)已经走通 CLI 与独立 Go 子进程。大图已通过 Kubernetes 全工作区验证。[Go 预发布版](../proposals/go-analyzer/distribution.md)已在六种主机上验证安装。接下来按[开发计划](development-plan.md)验证多分析器调度和新协议版本间的回滚。
+[四文件对照测试](../examples/cross-file.md)已经走通 CLI 与独立 Go 子进程。大图已通过 Kubernetes 全工作区验证。[Go 预发布版](../proposals/go-analyzer/distribution.md)已在六种主机上验证安装。混合调度已通过独立测试程序验证，实际语言接入和新版本回滚安排见[开发计划](development-plan.md)。
