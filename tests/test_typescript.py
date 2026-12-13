@@ -268,7 +268,8 @@ class TypeScriptTest(unittest.TestCase):
         self.write("lib.ts", 'class Base {constructor(x:number){}} const Parent=Base; interface Parent { p:string }\n'
                    'export class Child extends Parent {}')
         self.write("main.ts", 'import {Child} from "./lib"; new Child(1);\n'
-                   'type Id<T=string> = T; function f(a:Id<number>, b:Id<string>, c:Id){}')
+                   'type Id<T=string> = T; function f(a:Id<number>, b:Id<string>, c:Id){}\n'
+                   'type Alias<T,U=T> = U; function g(x:Alias<number>, y:Alias<number,number>){}')
         self.build("main.ts")
         call, = [self.objects[e["targetId"]] for e in self.edges if e["kind"] == "call"]
         self.assertEqual(call["parentId"], self.named("Child"))
@@ -278,6 +279,7 @@ class TypeScriptTest(unittest.TestCase):
                  if e.get("semantic") == "code.has_type"}
         self.assertNotEqual(types["a"], types["b"])
         self.assertEqual(types["b"], types["c"])
+        self.assertEqual(types["x"], types["y"])
         self.build()
         self.assertEqual([e["targetId"] for e in self.edges if e.get("semantic") == "code.extends"],
                          [self.named("Base")])

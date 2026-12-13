@@ -214,12 +214,14 @@ function projectGraph(root, configs, files) {
       // primitive. Preserve the arguments from the explicit type reference.
       const resolved = type.aliasTypeArguments ??
         (type.objectFlags & ts.ObjectFlags.Reference ? checker.getTypeArguments(type) : []);
-      const args = resolved.length ? resolved : ref?.typeArguments?.map(arg => checker.getTypeFromTypeNode(arg)) ?? [];
+      let args = resolved.length ? resolved : ref?.typeArguments?.map(arg => checker.getTypeFromTypeNode(arg)) ?? [];
       if (!resolved.length && ref && objects[base].kind === 'type_alias') {
         const parameters = typeDeclaration(symbol(ref.typeName)).typeParameters ?? [];
-        for (const param of parameters.slice(args.length)) {
-          if (!param.default) break;
-          args.push(checker.getTypeFromTypeNode(param.default));
+        if (parameters.length > args.length) {
+          // The pinned compiler handles defaults that depend on previous
+          // arguments, e.g. Alias<T, U = T>. Recheck this API on upgrades.
+          args = checker.fillMissingTypeArguments(args, parameters.map(p => checker.getTypeAtLocation(p)),
+            parameters.filter(p => !p.default).length, false);
         }
       }
       const ctor = objects[base].kind === 'class' && (type.objectFlags & ts.ObjectFlags.Anonymous);
