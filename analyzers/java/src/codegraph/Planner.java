@@ -17,6 +17,7 @@ final class Planner {
         final Set<String> sources = new HashSet<>();
         final List<String> selection = new ArrayList<>();
         boolean modelKnown, unavailable;
+        Path environment;
 
         Candidate(int index, Main.Project project, Path dir) {
             this.index = index;
@@ -25,6 +26,12 @@ final class Planner {
         }
 
         void inspect(Path root, Path lib, List<Candidate> candidates) throws Exception {
+            try {
+                environment = project.environmentPath(dir);
+            } catch (Main.Failure | IOException e) {
+                unavailable = true;
+                return;
+            }
             if (project.gradle()) {
                 // A single project needs no configuration during planning.
                 boolean nested = candidates.stream().anyMatch(other -> other.project.gradle()
@@ -49,16 +56,21 @@ final class Planner {
             }
         }
 
-        boolean coveredBy(Candidate other) throws IOException {
+        boolean coveredBy(Candidate other) {
             if (index == other.index) return false;
             boolean same = dir.equals(other.dir);
             if (!same && (project.gradle() != other.project.gradle() || !other.members.contains(dir)))
                 return false;
             Main.require(project.gradle() == other.project.gradle(), "invalid_configuration");
-            if (same || (project.environment() != null && !project.environment().isEmpty()))
-                Main.require(Objects.equals(project.environmentPath(dir), other.project.environmentPath(other.dir)),
-                             "invalid_configuration");
-            return !same || index > other.index;
+            if (same && index < other.index) return false;
+            if (unavailable) {
+                // An explicit but broken member environment must not silently
+                // fall back to the parent's settings or poison other builds.
+                other.unavailable = true;
+            } else if (!other.unavailable && (same || (project.environment() != null && !project.environment().isEmpty()))) {
+                Main.require(Objects.equals(environment, other.environment), "invalid_configuration");
+            }
+            return true;
         }
 
         Map<String,Object> job() {

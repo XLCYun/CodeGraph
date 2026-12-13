@@ -93,7 +93,7 @@ final class Source {
         if (tree instanceof VariableTree v && start(v.getInitializer()) > start)
             limit = start(v.getInitializer());
         if (tree instanceof MethodTree m && start(m.getBody()) > start)
-            limit = start(m.getBody()) + 1;
+            limit = start(m.getBody());
         int from = translated.logical(start), to = translated.logical(limit);
         if (from < 0 || to < from || to > translated.value.length()) return null;
         var tokens = TOKEN.matcher(translated.value).region(from, to);

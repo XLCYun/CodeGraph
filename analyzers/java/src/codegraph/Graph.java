@@ -67,13 +67,15 @@ final class Graph {
             "site", site, "reason", reason, "message", "Java binding could not be established."));
     }
 
-    void incomplete(SourceSet unit, String stage) {
+    int edgeCount() { return relations.size(); }
+
+    void incomplete(SourceSet unit, String stage, boolean bound) {
         var project = new LinkedHashMap<String, String>();
         project.put("language", "java");
         project.put("root", Main.relative(root, unit.dir));
         if (unit.projectFile != null) project.put("projectFile", unit.projectFile);
         issues.add(Map.of("project", project, "stage", stage,
-            "coverage", Collections.disjoint(unit.files, declarations) ? "none" : "partial", "reason", "missing_context",
+            "coverage", Collections.disjoint(unit.files, declarations) ? "none" : bound ? "partial" : "declarations", "reason", "missing_context",
             "message","Some Java compilation inputs were unavailable."));
     }
 

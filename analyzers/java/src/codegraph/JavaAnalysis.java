@@ -29,7 +29,7 @@ final class JavaAnalysis {
         types = task.getTypes();
     }
 
-    static void analyze(SourceSet unit, Graph graph) throws IOException {
+    static boolean analyze(SourceSet unit, Graph graph) throws IOException {
         var compiler = ToolProvider.getSystemJavaCompiler();
         var errors = new DiagnosticCollector<JavaFileObject>();
         try (var manager = compiler.getStandardFileManager(errors, Locale.ROOT, StandardCharsets.UTF_8)) {
@@ -74,7 +74,7 @@ final class JavaAnalysis {
                 var scanner = new Bindings(context, src, errors.getDiagnostics());
                 scanner.scan(src.unit, context.packageId(src));
             }
-            if (parseError) graph.incomplete(unit, "analysis");
+            return parseError;
         }
     }
 

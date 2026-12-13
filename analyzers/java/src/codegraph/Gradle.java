@@ -25,7 +25,20 @@ final class Gradle {
             Main.require(Files.isSameFile(dir, build.getProjectDirectory().toPath()), "analysis_failed");
             Model[] models = new Gson().fromJson(Files.readString(output), Model[].class);
             Main.require(models != null && models.length > 0, "analysis_failed");
-            return sourceSets(root, models);
+            var units = sourceSets(root, models);
+            var known = new HashSet<Path>();
+            for (var unit : units) known.add(unit.dir);
+            // The tooling hierarchy includes aggregation-only projects that
+            // have a build script but no JavaCompile task of their own.
+            var all = new ArrayDeque<GradleProject>();
+            all.add(build);
+            while (!all.isEmpty()) {
+                var member = all.removeFirst();
+                Path path = Main.within(root, member.getProjectDirectory().toPath());
+                if (known.add(path)) units.add(new SourceSet(path));
+                all.addAll(member.getChildren());
+            }
+            return units;
         } finally {
             connector.disconnect();
             Files.deleteIfExists(output);

@@ -97,8 +97,11 @@ public final class Main {
         for (SourceSet unit : units) {
             if (!files.isEmpty() && Collections.disjoint(files, unit.files)) continue;
             covered.addAll(unit.files);
-            if (!unit.files.isEmpty()) JavaAnalysis.analyze(unit, graph);
-            if (unit.incomplete) graph.incomplete(unit, "model");
+            int before = graph.edgeCount();
+            boolean malformed = !unit.files.isEmpty() && JavaAnalysis.analyze(unit, graph);
+            boolean bound = graph.edgeCount() > before;
+            if (malformed) graph.incomplete(unit, "analysis", bound);
+            if (unit.incomplete) graph.incomplete(unit, "model", bound);
         }
         require(covered.containsAll(files), "invalid_request");
         return graph.output();

@@ -314,7 +314,7 @@ class Disk extends Base implements Store {
     def test_unicode_escape_preserves_physical_name_span(self):
         self.pom()
         self.write("src/main/java/Names.java", "class Names {\n"
-                   "    void \\u0066oo() {}\n"
+                   "    void \\u0066oo() \\u007b}\n"
                    "    void run() { \\uu0066oo(); }\n}\n")
         graph = self.invoke()
         self.assertEqual(graph["issues"], [])
@@ -349,14 +349,16 @@ class Disk extends Base implements Store {
 
     @unittest.skipUnless(os.getenv("GRADLE_HOME"), "requires a local Gradle installation")
     def test_gradle_plan_checks_actual_membership_and_diagnostics(self):
-        self.write("settings.gradle", "rootProject.name = 'example'\ninclude 'api'\n")
+        self.write("settings.gradle", "rootProject.name = 'example'\ninclude 'api', 'aggregate'\n")
         self.write("api/build.gradle", """plugins { id 'java' }
 dependencies { implementation 'not.cached:unused:1' }
 """)
         self.example("api/src/main/java/demo/")
         self.write("detached/build.gradle", "plugins { id 'java' }\n")
+        self.write("aggregate/build.gradle", "description = 'non-Java aggregator'\n")
         projects = [{"language": "java", "root": root, "projectFile": marker} for root, marker in
-                    ((".", "settings.gradle"), ("api", "build.gradle"), ("detached", "build.gradle"))]
+                    ((".", "settings.gradle"), ("api", "build.gradle"), ("detached", "build.gradle"),
+                     ("aggregate", "build.gradle"))]
         request = dict(protocol=1, operation="plan", projectRoot=str(self.root),
                        projects=projects, trustWorkspace=True)
         plan = self.invoke(payload=request)
@@ -374,5 +376,55 @@ dependencies { implementation 'not.cached:unused:1' }
         self.write("src/main/java/Good.java", "class Good {}")
         graph = self.invoke()
         self.assertTrue(any(o["name"] == "Good" for o in graph["objects"].values()))
-        self.assertTrue(any(i.get("stage") == "analysis" and i["coverage"] == "partial"
+        self.assertTrue(any(i.get("stage") == "analysis" and i["coverage"] == "declarations"
                             for i in graph["issues"]))
+
+    def test_unavailable_overload_type_in_another_file_cannot_bind_calls(self):
+        self.pom()
+        file = "src/main/java/p/Caller.java"
+        self.write(file, "package p; class Caller {void run(B b){ b.send(1); b.send(true); b.ok(); }}")
+        self.write("src/main/java/p/B.java",
+                   "package p; class B {void send(Missing x) {} void send(Integer y) {} void ok() {}}")
+        for flags in ((), ("--file", file)):
+            graph = self.invoke(*flags)
+            self.assertEqual([graph["objects"][r["targetId"]]["name"]
+                              for r in graph["relations"] if r["kind"] == "call"], ["ok"])
+            self.assertEqual(len([i for i in graph["issues"] if i.get("kind") == "call"]), 2)
+
+    def test_static_import_omits_hidden_members_and_keeps_distinct_overloads(self):
+        self.pom()
+        self.write("src/main/java/p/Base.java", """package p; public class Base {
+    public static void work() {}
+    public static void work(int n) {}
+}""")
+        self.write("src/main/java/p/B.java", "package p; public class B extends Base { public static void work() {} }")
+        self.write("src/main/java/App.java", "import static p.B.work; class App { void run() { work(); } }")
+        graph = self.invoke("--file", "src/main/java/App.java")
+        imports = [graph["objects"][r["targetId"]] for r in graph["relations"] if r.get("semantic") == "code.imports"]
+        self.assertCountEqual([(graph["objects"][o["parentId"]]["name"], o["signature"]) for o in imports],
+                              [("B", "work()"), ("Base", "work(int)")])
+
+    def test_unresolved_lambda_body_does_not_erase_outer_call(self):
+        self.pom()
+        self.write("src/main/java/A.java", """class A {
+    void schedule(Runnable r) {}
+    void run() { schedule(() -> missing()); }
+}""")
+        graph = self.invoke()
+        call, = [r for r in graph["relations"] if r["kind"] == "call"]
+        self.assertEqual(graph["objects"][call["targetId"]]["name"], "schedule")
+        missing, = [i for i in graph["issues"] if i.get("kind") == "call"]
+        self.assertEqual(graph["objects"][missing["sourceId"]]["kind"], "lambda")
+
+    def test_invalid_child_environment_is_isolated_from_unrelated_build(self):
+        self.pom("parent", "reactor/", "<packaging>pom</packaging><modules><module>child</module></modules>")
+        self.pom("child", "reactor/child/")
+        self.pom("healthy", "healthy/")
+        self.example("healthy/src/main/java/demo/")
+        self.write("codegraph.json", json.dumps({"projects": [
+            {"root": "reactor"}, {"root": "reactor/child", "environment": {"localRepository": "absent"}},
+            {"root": "healthy"}]}))
+        graph = self.invoke()
+        self.assertEqual(sum(r["kind"] == "call" for r in graph["relations"]), 1)
+        self.assertTrue(any(i["stage"] == "environment" and i["coverage"] == "none"
+                            and i["project"]["root"].startswith("reactor") for i in graph["issues"]))

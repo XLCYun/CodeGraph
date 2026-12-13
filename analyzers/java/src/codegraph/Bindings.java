@@ -32,18 +32,35 @@ final class Bindings extends TreePathScanner<Void,String> {
         return null;
     }
 
+    private static boolean missingType(TypeMirror type) {
+        if (type == null) return false;
+        return switch (type.getKind()) {
+            case ERROR -> true;
+            case ARRAY -> missingType(((ArrayType)type).getComponentType());
+            case DECLARED -> ((DeclaredType)type).getTypeArguments().stream().anyMatch(Bindings::missingType);
+            case WILDCARD -> missingType(((WildcardType)type).getExtendsBound()) ||
+                             missingType(((WildcardType)type).getSuperBound());
+            default -> false;
+        };
+    }
+
     // javac locates a constructor conflict at "new", and can choose an
     // arbitrary overload after an argument failed to type-check. The name
     // alone is therefore too small a range for checking recovered symbols.
     private String callError(Element target, Tree call, Tree name, List<? extends ExpressionTree> args) {
         if (ctx.ambiguous(target)) return "ambiguous";
+        if (target instanceof ExecutableElement method &&
+            method.getParameters().stream().anyMatch(p -> missingType(p.asType()))) return "missing_context";
         for (var d : errors) {
             if (d.getPosition() >= src.start(call) && d.getPosition() < src.end(name))
                 return d.getCode().contains("ambiguous") ? "ambiguous" : "unresolved";
         }
         for (var arg : args) {
             TypeMirror type = ctx.trees.getTypeMirror(new TreePath(getCurrentPath(), arg));
-            if (type == null || type.getKind() == TypeKind.ERROR || error(arg) != null) return "unresolved";
+            if (type == null || missingType(type)) return "unresolved";
+            // Diagnostics inside a typed lambda belong to that execution
+            // region. Its enclosing call may have an unambiguous target.
+            if (!(arg instanceof LambdaExpressionTree) && error(arg) != null) return "unresolved";
         }
         return null;
     }
@@ -149,9 +166,12 @@ final class Bindings extends TreePathScanner<Void,String> {
                 boolean found = false;
                 if (problem == null) {
                     var scope = ctx.trees.getScope(getCurrentPath());
-                    for (var e : ctx.elements.getAllMembers(type)) {
-                        if (e.getSimpleName().contentEquals(name) && e.getModifiers().contains(Modifier.STATIC)
-                                && !ctx.ambiguous(e) && ctx.trees.isAccessible(scope, e, declared)) {
+                    var members = ctx.elements.getAllMembers(type).stream()
+                        .filter(e -> e.getSimpleName().contentEquals(name) && e.getModifiers().contains(Modifier.STATIC))
+                        .toList();
+                    for (var e : members) {
+                        if (!ctx.ambiguous(e) && ctx.trees.isAccessible(scope, e, declared)
+                                && members.stream().noneMatch(other -> other != e && ctx.elements.hides(other, e))) {
                             graph.edge(owner, ctx.id(e), "reference", "code.imports", src.site(member, name), null);
                             found = true;
                         }
