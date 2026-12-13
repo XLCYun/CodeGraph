@@ -63,17 +63,19 @@ final class Bindings extends TreePathScanner<Void,String> {
             if (d.getPosition() >= src.start(call) && d.getPosition() < src.end(name))
                 return d.getCode().contains("ambiguous") ? "ambiguous" : "unresolved";
         }
-        for (var arg : args) {
+        for (int i = 0; i < args.size(); i++) {
+            var arg = args.get(i);
             TypeMirror type = ctx.trees.getTypeMirror(new TreePath(getCurrentPath(), arg));
             if (type == null || missingType(type)) return "unresolved";
-            if (error(arg) != null && !independentLambda(target, arg, args.size())) return "unresolved";
+            if (error(arg) != null && !independentLambda(target, arg, i, args.size())) return "unresolved";
         }
         return null;
     }
 
     // A broken lambda body can change overload selection. A cast fixes the
-    // functional type independently, as does a unique callable of that arity.
-    private boolean independentLambda(Element target, ExpressionTree arg, int arity) {
+    // functional type independently. Other overloads can only compete if
+    // they accept a lambda at this position.
+    private boolean independentLambda(Element target, ExpressionTree arg, int index, int arity) {
         if (!(target instanceof ExecutableElement method) ||
                 !(method.getEnclosingElement() instanceof TypeElement owner)) return false;
         boolean cast = false;
@@ -87,11 +89,35 @@ final class Bindings extends TreePathScanner<Void,String> {
         }
         if (!(arg instanceof LambdaExpressionTree lambda) || error(lambda.getBody()) == null) return false;
         if (cast) return true;
-        for (var member : ctx.elements.getAllMembers(owner)) {
+        // Search the receiver's members, not just the recovered method's
+        // declaring class. If the method came from an import or an outer
+        // scope and is not a member, this is not proof of a unique target.
+        if (getCurrentPath().getLeaf() instanceof MethodInvocationTree call) {
+            Tree select = call.getMethodSelect();
+            if (select instanceof MemberSelectTree member) {
+                var qualifier = new TreePath(new TreePath(getCurrentPath(), select), member.getExpression());
+                var receiver = ctx.trees.getTypeMirror(qualifier);
+                if (!(receiver instanceof DeclaredType d) || !(d.asElement() instanceof TypeElement t)) return false;
+                owner = t;
+            } else {
+                owner = ctx.trees.getScope(getCurrentPath()).getEnclosingClass();
+                if (owner == null) return false;
+            }
+        }
+        var candidates = ctx.elements.getAllMembers(owner);
+        if (!candidates.contains(method)) return false;
+        for (var member : candidates) {
             if (member == method || !(member instanceof ExecutableElement other) ||
                 !method.getSimpleName().equals(other.getSimpleName())) continue;
             int count = other.getParameters().size();
-            if (count == arity || (other.isVarArgs() && arity >= count - 1)) return false;
+            if (count != arity && !(other.isVarArgs() && arity >= count - 1)) continue;
+            TypeMirror formal = other.getParameters().get(Math.min(index, count - 1)).asType();
+            if (other.isVarArgs() && index >= count - 1 && formal instanceof ArrayType array)
+                formal = array.getComponentType();
+            if (formal.getKind().isPrimitive() || formal.getKind() == TypeKind.ARRAY) continue;
+            if (formal.getKind() == TypeKind.DECLARED &&
+                ctx.types.asElement(formal) instanceof TypeElement t && !ctx.elements.isFunctionalInterface(t)) continue;
+            return false;
         }
         return true;
     }

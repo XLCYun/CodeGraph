@@ -408,6 +408,7 @@ dependencies { implementation 'not.cached:unused:1' }
         self.pom()
         self.write("src/main/java/A.java", """class A {
     void schedule(Runnable r) {}
+    void schedule(int i) {}
     void run() { schedule(() -> missing()); schedule((Runnable) () -> missing()); }
 }""")
         graph = self.invoke()
@@ -466,3 +467,26 @@ dependencies { implementation 'not.cached:unused:1' }
         self.assertEqual([graph["objects"][r["targetId"]]["name"]
                           for r in graph["relations"] if r["kind"] == "call"], ["ok"])
         self.assertEqual(len([i for i in graph["issues"] if i.get("kind") == "call"]), 2)
+
+    def test_broken_lambda_considers_inherited_and_imported_overloads(self):
+        self.pom()
+        self.write("src/main/java/p/Base.java", """package p;
+public class Base { public void schedule(java.util.function.Supplier<String> r) {} }""")
+        self.write("src/main/java/p/Derived.java", """package p;
+class Derived extends Base {
+    void schedule(Runnable r) {}
+    void run() { schedule(() -> missing()); }
+}""")
+        for name, param in (("First", "java.util.function.Supplier<String>"), ("Second", "Runnable")):
+            self.write(f"src/main/java/p/{name}.java",
+                       f"package p; public class {name} {{ public static void schedule({param} r) {{}} }}")
+        self.write("src/main/java/p/Caller.java", """package p;
+import static p.First.schedule;
+import static p.Second.schedule;
+class Caller { void run(){ schedule(() -> missing()); } }""")
+        graph = self.invoke()
+        self.assertEqual([r for r in graph["relations"] if r["kind"] == "call"], [])
+        failures = [i for i in graph["issues"] if i.get("kind") == "call" and
+                    graph["objects"][i["sourceId"]]["name"] == "run"]
+        self.assertCountEqual([i["site"]["file"] for i in failures],
+                              ["src/main/java/p/Derived.java", "src/main/java/p/Caller.java"])
